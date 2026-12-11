@@ -1,366 +1,218 @@
-from datetime import datetime, timedelta
-import sqlite3
-from auth import hash_password
+"""App-side helpers for the Self-Service Library app.
 
-DB_PATH = "test_library.db"
+All data lives in the backend database (backend/library.db, tables from backend/schema.sql).
+This file does not create tables or hold any rules of its own: it calls the backend functions
+and turns their rows into the plain dictionaries the Streamlit pages display.
+"""
+import csv
+import io
+import sys
+from datetime import date, timedelta
+from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-def get_connection():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+import database as db  # noqa: E402  (backend/database.py)
+import loan_logic as loans  # noqa: E402  (backend/loan_logic.py)
 
-
-def init_mock_db():
-    conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT UNIQUE NOT NULL,
-            full_name TEXT NOT NULL,
-            email TEXT NOT NULL,
-            role TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            approval_status TEXT NOT NULL,
-            registered_at TEXT NOT NULL
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS loans (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT NOT NULL,
-            book_id TEXT NOT NULL,
-            book_title TEXT NOT NULL,
-            borrowed_date TEXT NOT NULL,
-            due_date TEXT NOT NULL,
-            returned_date TEXT,
-            status TEXT NOT NULL
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS flagged_checkouts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT NOT NULL,
-            guess_1 TEXT NOT NULL,
-            conf_1 REAL NOT NULL,
-            guess_2 TEXT NOT NULL,
-            conf_2 REAL NOT NULL,
-            guess_3 TEXT NOT NULL,
-            conf_3 REAL NOT NULL,
-            status TEXT NOT NULL,
-            confirmed_book TEXT
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS fines (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT NOT NULL,
-            book_title TEXT NOT NULL,
-            days_overdue INTEGER NOT NULL,
-            amount_ngn REAL NOT NULL,
-            status TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            note TEXT
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TEXT NOT NULL,
-            actor_code TEXT NOT NULL,
-            action TEXT NOT NULL,
-            target TEXT NOT NULL,
-            details TEXT NOT NULL
-        )
-    """)
-
-    # Seed sample data only on first run
-    existing = cur.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
-    if existing == 0:
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        sample_users = [
-            ("STAFF01", "Amina Yusuf", "amina@library.edu", "staff", hash_password("staff123"), "approved", now_str),
-            ("STU001", "Chinedu Okafor", "chinedu@student.edu", "user", hash_password("user123"), "approved", now_str),
-            ("STU002", "Zainab Musa", "zainab@student.edu", "user", hash_password("user123"), "pending", now_str),
-        ]
-        cur.executemany(
-            """
-            INSERT INTO users (user_code, full_name, email, role, password_hash, approval_status, registered_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            sample_users,
-        )
-
-        # Sample loans: one currently borrowed, one already returned
-        cur.executemany(
-            """
-            INSERT INTO loans (user_code, book_id, book_title, borrowed_date, due_date, returned_date, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("STU001", "BK001", "Introduction to Algorithms", "2026-11-28", "2026-12-12", None, "borrowed"),
-                ("STU001", "BK004", "Clean Code", "2026-11-10", "2026-11-24", "2026-11-22", "returned"),
-            ],
-        )
-
-        # Sample fines: one unpaid, one paid, one waived
-        cur.executemany(
-            """
-            INSERT INTO fines (user_code, book_title, days_overdue, amount_ngn, status, updated_at, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("STU001", "Database System Concepts", 4, 2000.0, "unpaid", now_str, "Overdue return"),
-                ("STU001", "Operating System Concepts", 2, 1000.0, "paid", now_str, "Paid by user"),
-                ("STU001", "Computer Networks", 1, 0.0, "waived", now_str, "Waived by STAFF01: First offense"),
-            ],
-        )
-
-        cur.execute(
-            """
-            INSERT INTO flagged_checkouts
-                (user_code, guess_1, conf_1, guess_2, conf_2, guess_3, conf_3, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "STU001",
-                "Python Crash Course",
-                0.54,
-                "Automate the Boring Stuff",
-                0.29,
-                "Fluent Python",
-                0.11,
-                "pending_review",
-            ),
-        )
-
-    conn.commit()
-    conn.close()
+DEMO_CATALOGUE = REPO_ROOT / "vision" / "book_matches.csv"
 
 
-def log_audit(actor_code: str, action: str, target: str, details: str):
-    conn = get_connection()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        """
-        INSERT INTO audit_log (timestamp, actor_code, action, target, details)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (now_str, actor_code, action, target, details),
-    )
-    conn.commit()
-    conn.close()
+# ---------- start-up ----------
+def init_db():
+    """Create the tables (safe to repeat) and add demo data the first time only."""
+    db.initialize_database()
+    if not db.get_users() and db.get_staff(username="STAFF01") is None:
+        _seed_demo_data()
 
 
-def register_new_user(full_name: str, email: str, password: str) -> str:
-    conn = get_connection()
-    cur = conn.cursor()
-    count = cur.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'user'").fetchone()["cnt"]
-    new_user_code = f"STU{count + 1:03d}"
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    cur.execute(
-        """
-        INSERT INTO users (user_code, full_name, email, role, password_hash, approval_status, registered_at)
-        VALUES (?, ?, ?, 'user', ?, 'pending', ?)
-        """,
-        (new_user_code, full_name.strip(), email.strip(), hash_password(password), now_str),
-    )
-    conn.commit()
-    conn.close()
-    log_audit(new_user_code, "user_registered", new_user_code, f"New registration for {full_name} (Pending approval)")
-    return new_user_code
+def _demo_photo(colour):
+    """A plain coloured square standing in for a passport photo. DEMO ONLY."""
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", (300, 360), colour).save(buffer, "JPEG")
+    return buffer.getvalue()
 
 
-def get_user_by_code(user_code: str):
-    conn = get_connection()
-    row = conn.execute(
-        "SELECT * FROM users WHERE UPPER(user_code) = UPPER(?)",
-        (user_code.strip(),),
-    ).fetchone()
-    conn.close()
-    return dict(row) if row else None
+def _seed_demo_data():
+    """DEMO DATA ONLY. Replace with the real catalogue, staff and registrations before the library uses the app."""
+    db.add_staff("STAFF01", "staff123", "Demo Staff")
+    staff = db.get_staff(username="STAFF01")
+
+    _, _, student = db.register_user("STU001", "user123", "Demo Student (approved)", "stu001@example.com",
+                                     "08000000001", "Demo address, Abuja", _demo_photo((96, 165, 250)))
+    db.set_user_status(staff["id"], student["user_id"], "approved")
+    db.register_user("STU002", "user123", "Demo Student (pending)", "stu002@example.com",
+                     "08000000002", "Demo address, Abuja", _demo_photo((251, 191, 36)))
+
+    # catalogue entries already identified by the vision team's OCR run
+    if DEMO_CATALOGUE.exists():
+        seen = set()
+        with DEMO_CATALOGUE.open(encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                code = row["copy_code"].strip()
+                if code and code not in seen:
+                    seen.add(code)
+                    db.add_book(row["matched_book_id"].strip(), row["matched_title"].strip(),
+                                row["matched_author"].strip(), "", row["shelf"].strip(), code)
+
+    # one late return (so the fine rules create a fine) and one book still on loan
+    today = date.today()
+    loans.borrow_book(student["user_id"], "BK010-A", today=today - timedelta(days=20))
+    loans.return_book("BK010-A", today=today)
+    loans.borrow_book(student["user_id"], "BK001-A", today=today - timedelta(days=3))
+
+    # one uncertain vision match waiting for staff review
+    loans.flag_checkout(student["user_id"], [["BK027-A", 0.54], ["BK028-A", 0.29], ["BK026-A", 0.11]])
 
 
-def get_all_users():
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT user_code, full_name, email, role, approval_status, registered_at FROM users ORDER BY id DESC"
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+# ---------- sign-in and registration ----------
+def _photo(photo_path):
+    """Path of the stored passport photo as text (for st.image), or None."""
+    path = db.photo_file(photo_path)
+    return str(path) if path else None
 
 
+def _user_session(row):
+    return {"role": "user", "id": row["id"], "login": row["username"], "user_code": row["user_code"],
+            "full_name": row["full_name"] or row["username"], "approval_status": row["status"],
+            "qr_token": row["qr_token"], "photo": _photo(row["photo_path"])}
+
+
+def _staff_session(row):
+    return {"role": "staff", "id": row["id"], "login": row["username"], "user_code": row["username"],
+            "full_name": row["full_name"] or row["username"], "approval_status": "approved"}
+
+
+def authenticate(login, password):
+    """Return the signed-in person as a dictionary, or None if the login is wrong."""
+    role, row = db.authenticate(login, password)
+    if role == "staff":
+        return _staff_session(row)
+    if role == "user":
+        return _user_session(row)
+    return None
+
+
+def refresh_session(session):
+    """Reload the signed-in person so status changes made by staff show straight away."""
+    if session["role"] == "staff":
+        row = db.get_staff(staff_id=session["id"])
+        return _staff_session(row) if row else None
+    row = db.get_user(session["id"])
+    return _user_session(row) if row else None
+
+
+def register_new_user(full_name, username, password, email, phone, address, photo_bytes):
+    """Returns (success, message, user_code). Every detail and the passport photo are required;
+    the backend checks them. New users start as 'pending' until staff approve them."""
+    ok, message, info = db.register_user(username, password, full_name, email, phone, address, photo_bytes)
+    return ok, message, info["user_code"] if ok else None
+
+
+# ---------- users: books and fines ----------
+def get_available_copies():
+    """Copies on the shelf, as {copy_code: "BK001-A - Title (Shelf 1)"}."""
+    return {row["copy_code"]: f"{row['copy_code']} - {row['title']} ({row['shelf']})"
+            for row in db.get_books() if row["copy_status"] == "available"}
+
+
+def borrow_copy(user_id, copy_code):
+    ok, message, _ = loans.borrow_book(user_id, copy_code)
+    return ok, message
+
+
+def return_copy(copy_code):
+    ok, message, _ = loans.return_book(copy_code)
+    return ok, message
+
+
+def renew_loan(loan_id):
+    ok, message, _ = loans.renew_loan(loan_id)
+    return ok, message
+
+
+def get_loans_for_user(user_id):
+    return [{"id": row["id"], "copy_code": row["copy_code"], "book_title": row["title"],
+             "borrowed_date": row["loan_date"], "due_date": row["due_date"],
+             "returned_date": row["return_date"],
+             "status": "returned" if row["return_date"] else "borrowed"}
+            for row in loans.get_user_loans(user_id)]
+
+
+def _fine_dict(row):
+    note = {"unpaid": "Overdue return", "paid": "Paid"}.get(row["status"], f"Waived: {row['waive_reason']}")
+    return {"id": row["id"], "user_code": row["user_code"], "book_title": row["title"],
+            "copy_code": row["copy_code"], "days_overdue": row["days_overdue"],
+            "amount_ngn": row["amount"], "status": row["status"], "note": note}
+
+
+def get_fines_for_user(user_id):
+    return [_fine_dict(row) for row in loans.get_fines(user_id=user_id)]
+
+
+def pay_fine(fine_id):
+    return loans.record_fine_payment(fine_id)
+
+
+# ---------- staff ----------
 def get_pending_users():
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, user_code, full_name, email, approval_status, registered_at FROM users WHERE approval_status = 'pending'"
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    return [{"id": row["id"], "user_code": row["user_code"], "username": row["username"],
+             "full_name": row["full_name"], "email": row["email"], "phone": row["phone"],
+             "address": row["address"], "photo": _photo(row["photo_path"]), "approval_status": row["status"],
+             "registered_at": row["created_at"]} for row in db.get_pending_users()]
 
 
-def update_user_approval(user_code: str, new_status: str, staff_code: str):
-    conn = get_connection()
-    conn.execute(
-        "UPDATE users SET approval_status = ? WHERE user_code = ?",
-        (new_status, user_code),
-    )
-    conn.commit()
-    conn.close()
-    log_audit(staff_code, f"user_{new_status}", user_code, f"Set approval_status to {new_status}")
-
-
-def borrow_book(user_code: str, book_id: str, book_title: str):
-    conn = get_connection()
-    today = datetime.now()
-    borrowed_date = today.strftime("%Y-%m-%d")
-    due_date = (today + timedelta(days=14)).strftime("%Y-%m-%d")
-    conn.execute(
-        """
-        INSERT INTO loans (user_code, book_id, book_title, borrowed_date, due_date, returned_date, status)
-        VALUES (?, ?, ?, ?, ?, NULL, 'borrowed')
-        """,
-        (user_code, book_id.strip().upper(), book_title.strip(), borrowed_date, due_date),
-    )
-    conn.commit()
-    conn.close()
-    log_audit(user_code, "borrow_book", book_id, f"Borrowed '{book_title}' (Due: {due_date})")
-
-
-def return_book(loan_id: int, user_code: str):
-    conn = get_connection()
-    returned_date = datetime.now().strftime("%Y-%m-%d")
-    row = conn.execute("SELECT book_title FROM loans WHERE id = ?", (loan_id,)).fetchone()
-    title = row["book_title"] if row else "Book"
-    conn.execute(
-        """
-        UPDATE loans
-        SET status = 'returned', returned_date = ?
-        WHERE id = ?
-        """,
-        (returned_date, loan_id),
-    )
-    conn.commit()
-    conn.close()
-    log_audit(user_code, "return_book", f"loan_{loan_id}", f"Returned '{title}' on {returned_date}")
-
-
-def get_loans_for_user(user_code: str):
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, book_id, book_title, borrowed_date, due_date, returned_date, status FROM loans WHERE user_code = ? ORDER BY id DESC",
-        (user_code,),
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def get_all_loans():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM loans ORDER BY id DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def get_fines_for_user(user_code: str):
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, book_title, days_overdue, amount_ngn, status, updated_at, note FROM fines WHERE user_code = ? ORDER BY id DESC",
-        (user_code,),
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def get_all_fines():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM fines ORDER BY id DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def get_unpaid_fines():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM fines WHERE status = 'unpaid' ORDER BY id DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def pay_fine(fine_id: int, user_code: str):
-    conn = get_connection()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    row = conn.execute("SELECT amount_ngn, book_title FROM fines WHERE id = ?", (fine_id,)).fetchone()
-    conn.execute(
-        """
-        UPDATE fines
-        SET status = 'paid', updated_at = ?, note = 'Paid by user'
-        WHERE id = ?
-        """,
-        (now_str, fine_id),
-    )
-    conn.commit()
-    conn.close()
-    if row:
-        log_audit(user_code, "pay_fine", f"fine_{fine_id}", f"Paid NGN {row['amount_ngn']} for '{row['book_title']}'")
-
-
-def waive_fine(fine_id: int, reason: str, staff_code: str):
-    conn = get_connection()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    row = conn.execute("SELECT user_code, amount_ngn FROM fines WHERE id = ?", (fine_id,)).fetchone()
-    note = f"Waived by {staff_code}: {reason}"
-    conn.execute(
-        """
-        UPDATE fines
-        SET amount_ngn = 0.0, status = 'waived', updated_at = ?, note = ?
-        WHERE id = ?
-        """,
-        (now_str, note, fine_id),
-    )
-    conn.commit()
-    conn.close()
-    details = f"Waived NGN {row['amount_ngn']} for {row['user_code']}. Reason: {reason}" if row else reason
-    log_audit(staff_code, "waive_fine", f"fine_{fine_id}", details)
+def update_user_approval(staff_id, user_id, new_status):
+    """new_status is 'approved' or 'deactivated'."""
+    return db.set_user_status(staff_id, user_id, new_status)
 
 
 def get_flagged_checkouts():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM flagged_checkouts WHERE status = 'pending_review'").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    flags = []
+    for row in loans.get_flagged_checkouts():
+        guesses = [(row[f"guess_{n}"], row[f"title_{n}"], row[f"conf_{n}"]) for n in (1, 2, 3)
+                   if row[f"guess_{n}"]]
+        flags.append({"id": row["id"], "user_code": row["user_code"], "full_name": row["full_name"],
+                      "created_at": row["created_at"], "guesses": guesses})
+    return flags
 
 
-def confirm_flagged_checkout(checkout_id: int, confirmed_book: str, staff_code: str):
-    conn = get_connection()
-    row = conn.execute("SELECT user_code FROM flagged_checkouts WHERE id = ?", (checkout_id,)).fetchone()
-    user_code = row["user_code"] if row else "UNKNOWN"
-    conn.execute(
-        """
-        UPDATE flagged_checkouts
-        SET status = 'confirmed', confirmed_book = ?
-        WHERE id = ?
-        """,
-        (confirmed_book, checkout_id),
-    )
-    conn.commit()
-    conn.close()
-    log_audit(
-        staff_code,
-        "confirm_book_match",
-        f"checkout_{checkout_id}",
-        f"Confirmed '{confirmed_book}' for user {user_code}",
-    )
+def confirm_flagged_checkout(staff_id, flag_id, copy_code):
+    return loans.confirm_flagged_checkout(staff_id, flag_id, copy_code)
+
+
+def reject_flagged_checkout(staff_id, flag_id, reason):
+    return loans.reject_flagged_checkout(staff_id, flag_id, reason)
+
+
+def get_unpaid_fines():
+    return [_fine_dict(row) for row in loans.get_fines(status="unpaid")]
+
+
+def waive_fine(staff_id, fine_id, reason):
+    return loans.waive_fine(staff_id, fine_id, reason)
+
+
+def get_all_users():
+    return [{"user_code": row["user_code"], "username": row["username"], "full_name": row["full_name"],
+             "email": row["email"], "phone": row["phone"], "address": row["address"],
+             "status": row["status"], "registered_at": row["created_at"]} for row in db.get_users()]
+
+
+def get_all_loans():
+    return [{"id": row["id"], "user_code": row["user_code"], "book_title": row["title"],
+             "copy_code": row["copy_code"], "borrowed_date": row["loan_date"], "due_date": row["due_date"],
+             "returned_date": row["return_date"], "renewals": row["renewals"],
+             "status": "returned" if row["return_date"] else "borrowed"} for row in loans.get_all_loans()]
+
+
+def get_all_fines():
+    return [_fine_dict(row) for row in loans.get_fines()]
 
 
 def get_audit_logs():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    return [dict(row) for row in db.get_audit_log()]

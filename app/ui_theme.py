@@ -94,7 +94,7 @@ def apply_student_theme():
             background-color: #d97706;
             color: #ffffff !important;
         }
-        .badge-unpaid, .badge-rejected {
+        .badge-unpaid, .badge-rejected, .badge-deactivated {
             background-color: #dc2626;
             color: #ffffff !important;
         }
