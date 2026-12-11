@@ -119,3 +119,134 @@ def get_user_loans(user_id, db_path=None):
         (user_id,)).fetchall()
     connection.close()
     return rows
+
+
+def get_all_loans(db_path=None):
+    """Every loan, newest first, with the borrower's code and the book title."""
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT loans.id, users.user_code, users.full_name, books.title, copies.copy_code, "
+        "loans.loan_date, loans.due_date, loans.return_date, loans.renewals "
+        "FROM loans JOIN users ON users.id = loans.user_id JOIN copies ON copies.id = loans.copy_id "
+        "JOIN books ON books.id = copies.book_id ORDER BY loans.id DESC").fetchall()
+    connection.close()
+    return rows
+
+
+def get_fines(user_id=None, status=None, db_path=None):
+    """Fines with borrower and book details. Filter by user, by status ('unpaid', 'paid', 'waived'), or both."""
+    query = ("SELECT fines.*, users.id AS user_id, users.user_code, books.title, copies.copy_code "
+             "FROM fines JOIN loans ON loans.id = fines.loan_id JOIN users ON users.id = loans.user_id "
+             "JOIN copies ON copies.id = loans.copy_id JOIN books ON books.id = copies.book_id WHERE 1 = 1")
+    params = []
+    if user_id is not None:
+        query += " AND users.id = ?"
+        params.append(user_id)
+    if status is not None:
+        query += " AND fines.status = ?"
+        params.append(status)
+    connection = get_connection(db_path)
+    rows = connection.execute(query + " ORDER BY fines.id DESC", params).fetchall()
+    connection.close()
+    return rows
+
+
+def record_fine_payment(fine_id, staff_id=None, db_path=None):
+    """Mark an unpaid fine as paid. staff_id is None when the payment is recorded from the user's side."""
+    connection = get_connection(db_path)
+    try:
+        fine = connection.execute("SELECT * FROM fines WHERE id = ?", (fine_id,)).fetchone()
+        if fine is None:
+            return False, "Fine not found."
+        if fine["status"] != "unpaid":
+            return False, f"This fine is already {fine['status']}."
+        connection.execute("UPDATE fines SET status = 'paid' WHERE id = ?", (fine_id,))
+        write_audit(connection, staff_id, "fine_paid", f"fine:{fine_id}", f"{fine['amount']:.0f}")
+        connection.commit()
+        return True, "Fine marked as paid."
+    finally:
+        connection.close()
+
+
+# ---------- vision matches ----------
+def checkout_from_match(user_id, match, image_path=None, today=None, db_path=None):
+    """Entry point for the vision system. match = {"copy_code", "confidence", "top3": [[code, conf], ...]}.
+    At or above the match_threshold setting the loan is logged; below it the match is flagged for staff.
+    Returns (success, message, status) where status is 'borrowed', 'flagged' or 'refused'."""
+    if match["confidence"] >= get_setting("match_threshold", db_path):
+        ok, message, _ = borrow_book(user_id, match["copy_code"], today=today, db_path=db_path)
+        return ok, message, "borrowed" if ok else "refused"
+    ok, message = flag_checkout(user_id, match["top3"], image_path, db_path=db_path)
+    return ok, message, "flagged" if ok else "refused"
+
+
+def flag_checkout(user_id, top3, image_path=None, db_path=None):
+    """Store an uncertain match for staff review. top3 = [[copy_code, confidence], ...], best first."""
+    if not top3:
+        return False, "No guesses to review."
+    guesses = (list(top3) + [[None, None]] * 3)[:3]
+    connection = get_connection(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO flagged_checkouts (user_id, guess_1, conf_1, guess_2, conf_2, guess_3, conf_3, image_path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, guesses[0][0], guesses[0][1], guesses[1][0], guesses[1][1],
+             guesses[2][0], guesses[2][1], image_path))
+        connection.commit()
+        return True, "Not sure which book this is. Library staff will confirm it."
+    finally:
+        connection.close()
+
+
+def get_flagged_checkouts(status="pending_review", db_path=None):
+    """Flagged matches with the borrower's code and the title for each guess."""
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT f.*, users.user_code, users.full_name, "
+        "(SELECT title FROM books JOIN copies ON copies.book_id = books.id WHERE copy_code = f.guess_1) AS title_1, "
+        "(SELECT title FROM books JOIN copies ON copies.book_id = books.id WHERE copy_code = f.guess_2) AS title_2, "
+        "(SELECT title FROM books JOIN copies ON copies.book_id = books.id WHERE copy_code = f.guess_3) AS title_3 "
+        "FROM flagged_checkouts f JOIN users ON users.id = f.user_id "
+        "WHERE f.status = ? ORDER BY f.id", (status,)).fetchall()
+    connection.close()
+    return rows
+
+
+def confirm_flagged_checkout(staff_id, flag_id, copy_code, today=None, db_path=None):
+    """Staff pick the right copy for a flagged match. This logs the loan, marked as confirmed by that staff member."""
+    connection = get_connection(db_path)
+    flag = connection.execute("SELECT * FROM flagged_checkouts WHERE id = ?", (flag_id,)).fetchone()
+    connection.close()
+    if flag is None or flag["status"] != "pending_review":
+        return False, "This flagged checkout is not waiting for review."
+
+    ok, message, _ = borrow_book(flag["user_id"], copy_code, confirmed_by=staff_id, today=today, db_path=db_path)
+    if not ok:
+        return False, message
+
+    connection = get_connection(db_path)
+    connection.execute(
+        "UPDATE flagged_checkouts SET status = 'confirmed', confirmed_copy_code = ?, reviewed_by = ? WHERE id = ?",
+        (copy_code, staff_id, flag_id))
+    write_audit(connection, staff_id, "confirm_match", f"flag:{flag_id}", copy_code)
+    connection.commit()
+    connection.close()
+    return True, f"Confirmed {copy_code}. {message}"
+
+
+def reject_flagged_checkout(staff_id, flag_id, reason, db_path=None):
+    """Staff close a flagged match without a loan (wrong book, no book, test scan). A reason is required."""
+    if not reason.strip():
+        return False, "A reason is required."
+    connection = get_connection(db_path)
+    try:
+        updated = connection.execute(
+            "UPDATE flagged_checkouts SET status = 'rejected', reviewed_by = ? "
+            "WHERE id = ? AND status = 'pending_review'", (staff_id, flag_id)).rowcount
+        if updated == 0:
+            return False, "This flagged checkout is not waiting for review."
+        write_audit(connection, staff_id, "reject_match", f"flag:{flag_id}", reason)
+        connection.commit()
+        return True, "Flagged checkout rejected."
+    finally:
+        connection.close()

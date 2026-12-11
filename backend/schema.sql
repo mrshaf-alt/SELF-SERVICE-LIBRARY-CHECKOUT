@@ -10,11 +10,17 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     full_name     TEXT,
-    photo_path    TEXT,                          -- passport photograph
+    email         TEXT,                          -- required at registration (checked in database.py)
+    phone         TEXT,                          -- required at registration
+    address       TEXT,                          -- required at registration
+    photo_path    TEXT,                          -- passport photo file name in backend/photos (required at registration)
     status        TEXT NOT NULL DEFAULT 'pending'
                   CHECK (status IN ('pending','approved','deactivated')),
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- one account per email address (older rows without an email are allowed)
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (LOWER(email)) WHERE email IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS staff (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -63,6 +69,25 @@ CREATE TABLE IF NOT EXISTS fines (
     waive_reason TEXT
 );
 
+-- low-confidence book matches from the vision system, waiting for staff review
+-- guesses are copy codes (e.g. BK001-A) with confidence between 0 and 1
+CREATE TABLE IF NOT EXISTS flagged_checkouts (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             INTEGER NOT NULL REFERENCES users(id),
+    guess_1             TEXT NOT NULL,
+    conf_1              REAL NOT NULL,
+    guess_2             TEXT,
+    conf_2              REAL,
+    guess_3             TEXT,
+    conf_3              REAL,
+    image_path          TEXT,                        -- saved crop of the book, if any
+    status              TEXT NOT NULL DEFAULT 'pending_review'
+                        CHECK (status IN ('pending_review','confirmed','rejected')),
+    confirmed_copy_code TEXT,
+    reviewed_by         INTEGER REFERENCES staff(id),
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- staff can change these without touching code
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -84,4 +109,5 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('fine_per_day', '100'),
     ('grace_days', '1'),
     ('max_fine', '2000'),
-    ('max_renewals', '2');
+    ('max_renewals', '2'),
+    ('match_threshold', '0.80');                 -- vision confidence needed to log a loan without review
