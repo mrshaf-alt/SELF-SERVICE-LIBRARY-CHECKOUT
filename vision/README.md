@@ -14,6 +14,7 @@ For each detected book, return:
 
 - Confidence at or above the agreed threshold: the loan can be logged.
 - Below the threshold: write a row to the `flagged_checkouts` table (see `backend/schema.sql`) for staff review. Never log it silently.
+- Both cases are handled by one backend call: `loan_logic.checkout_from_match(user_id, match)`. It reads the threshold from the `match_threshold` setting (placeholder 0.80) and either logs the loan or flags it.
 
 ## Evaluation
 
