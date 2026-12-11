@@ -224,3 +224,9 @@ __marimo__/
 backend/library.db
 /weights/
 
+
+# local databases and model weights (keep weights in Drive)
+*.db
+weights/
+# passport photos are personal data: never upload them
+backend/photos/
