@@ -176,8 +176,10 @@ def get_flagged_checkouts():
     for row in loans.get_flagged_checkouts():
         guesses = [(row[f"guess_{n}"], row[f"title_{n}"], row[f"conf_{n}"]) for n in (1, 2, 3)
                    if row[f"guess_{n}"]]
+        crop = db.CROP_DIR / Path(row["image_path"]).name if row["image_path"] else None
         flags.append({"id": row["id"], "user_code": row["user_code"], "full_name": row["full_name"],
-                      "created_at": row["created_at"], "guesses": guesses})
+                      "created_at": row["created_at"], "guesses": guesses,
+                      "image": str(crop) if crop and crop.exists() else None})
     return flags
 
 

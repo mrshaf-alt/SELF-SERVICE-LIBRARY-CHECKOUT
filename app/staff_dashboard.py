@@ -92,6 +92,8 @@ def render_staff_dashboard(staff_user: dict):
             st.success("No low-confidence checkouts waiting for review.")
         else:
             for item in flagged:
+                if item["image"]:
+                    st.image(item["image"], caption=f"Photo for checkout #{item['id']}", width=220)
                 guesses = " &nbsp;|&nbsp; ".join(
                     f"{rank}. {code} {title or '(not in catalogue)'} (<b>{conf * 100:.1f}%</b>)"
                     for rank, (code, title, conf) in enumerate(item["guesses"], start=1)
