@@ -221,5 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-
+backend/library.db
 /weights/
+
