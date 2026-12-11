@@ -1,0 +1,5 @@
+ultralytics
+open_clip_torch
+torch
+rapidfuzz
+numpy
