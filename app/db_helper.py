@@ -1,47 +1,35 @@
-from datetime import datetime, timedelta
+from datetime import datetime
+from pathlib import Path
 import sqlite3
-from auth import hash_password
+import sys
 
-DB_PATH = "test_library.db"
+# Ensure backend/ is importable regardless of working directory
+ROOT_DIR = Path(__file__).resolve().parent.parent
+BACKEND_DIR = ROOT_DIR / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
+import database as backend_db
+import loan_logic as backend_loans
+
+
+DB_PATH = backend_db.DB_PATH
+
+import pandas as pd
+...
+DB_PATH = backend_db.DB_PATH
+VISION_MATCHES_CSV = ROOT_DIR / "vision" / "book_matches.csv"
 
 def get_connection():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def init_mock_db():
-    conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT UNIQUE NOT NULL,
-            full_name TEXT NOT NULL,
-            email TEXT NOT NULL,
-            role TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            approval_status TEXT NOT NULL,
-            registered_at TEXT NOT NULL
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS loans (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT NOT NULL,
-            book_id TEXT NOT NULL,
-            book_title TEXT NOT NULL,
-            borrowed_date TEXT NOT NULL,
-            due_date TEXT NOT NULL,
-            returned_date TEXT,
-            status TEXT NOT NULL
-        )
-    """)
-
-    cur.execute("""
+def _ensure_integration_tables(conn: sqlite3.Connection):
+    """Ensure auxiliary UI tables/columns exist alongside schema.sql."""
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS flagged_checkouts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_code TEXT NOT NULL,
@@ -51,147 +39,260 @@ def init_mock_db():
             conf_2 REAL NOT NULL,
             guess_3 TEXT NOT NULL,
             conf_3 REAL NOT NULL,
-            status TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending_review',
             confirmed_book TEXT
         )
     """)
+    # Ensure fines table supports payment tracking ('unpaid', 'paid', 'waived')
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(fines)").fetchall()}
+    if "paid_at" not in cols:
+        conn.execute("ALTER TABLE fines ADD COLUMN paid_at TEXT")
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS fines (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_code TEXT NOT NULL,
-            book_title TEXT NOT NULL,
-            days_overdue INTEGER NOT NULL,
-            amount_ngn REAL NOT NULL,
-            status TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            note TEXT
+def _sync_vision_catalogue(conn: sqlite3.Connection):
+    """Safely add unique matched books/copies from book_matches.csv without altering existing rows."""
+    if not VISION_MATCHES_CSV.is_file():
+        return
+
+    df = pd.read_csv(VISION_MATCHES_CSV)
+    required = {"matched_book_id", "copy_code", "matched_title"}
+    if not required.issubset(df.columns):
+        return
+
+    unique_rows = df[["matched_book_id", "copy_code", "matched_title", "matched_author", "shelf"]].drop_duplicates(
+        subset=["copy_code"]
+    )
+    for _, r in unique_rows.iterrows():
+        book_id = str(r["matched_book_id"]).strip()
+        copy_code = str(r["copy_code"]).strip()
+        title = str(r["matched_title"]).strip()
+        author = str(r.get("matched_author") or "").strip()
+        shelf = str(r.get("shelf") or "").strip()
+        if not book_id or not copy_code or not title:
+            continue
+
+        existing_book = conn.execute("SELECT id FROM books WHERE book_id = ?", (book_id,)).fetchone()
+        if existing_book:
+            book_pk = existing_book["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO books (book_id, title, author, isbn, shelf) VALUES (?, ?, ?, '', ?)",
+                (book_id, title, author, shelf),
+            )
+            book_pk = cur.lastrowid
+
+        conn.execute(
+            "INSERT OR IGNORE INTO copies (book_id, copy_code, status) VALUES (?, ?, 'available')",
+            (book_pk, copy_code),
         )
-    """)
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TEXT NOT NULL,
-            actor_code TEXT NOT NULL,
-            action TEXT NOT NULL,
-            target TEXT NOT NULL,
-            details TEXT NOT NULL
+
+def get_vision_matches():
+    """Return rows from vision/book_matches.csv for optional UI selection."""
+    if not VISION_MATCHES_CSV.is_file():
+        return []
+    df = pd.read_csv(VISION_MATCHES_CSV)
+    return df.to_dict(orient="records")
+
+def init_mock_db():
+    """Initialize the real backend library.db from schema.sql and seed starter records if empty."""
+    backend_db.initialize_database(DB_PATH)
+    conn = get_connection()
+    _ensure_integration_tables(conn)
+
+    # Seed starter staff account if none exists
+    staff_count = conn.execute("SELECT COUNT(*) AS cnt FROM staff").fetchone()["cnt"]
+    if staff_count == 0:
+        conn.execute(
+            "INSERT INTO staff (username, password_hash, full_name) VALUES (?, ?, ?)",
+            ("STAFF01", backend_db.hash_password("staff123"), "Amina Yusuf"),
         )
-    """)
 
-    # Seed sample data only on first run
-    existing = cur.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
-    if existing == 0:
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        sample_users = [
-            ("STAFF01", "Amina Yusuf", "amina@library.edu", "staff", hash_password("staff123"), "approved", now_str),
-            ("STU001", "Chinedu Okafor", "chinedu@student.edu", "user", hash_password("user123"), "approved", now_str),
-            ("STU002", "Zainab Musa", "zainab@student.edu", "user", hash_password("user123"), "pending", now_str),
+    # Seed starter student users if none exist
+    user_count = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
+    if user_count == 0:
+        conn.execute(
+            """
+            INSERT INTO users (user_code, qr_token, username, password_hash, full_name, photo_path, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("STU001", "QR_STU001_DEMO", "chinedu", backend_db.hash_password("user123"), "Chinedu Okafor", "", "approved"),
+        )
+        conn.execute(
+            """
+            INSERT INTO users (user_code, qr_token, username, password_hash, full_name, photo_path, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("STU002", "QR_STU002_DEMO", "zainab", backend_db.hash_password("user123"), "Zainab Musa", "", "pending"),
+        )
+
+    # Seed starter catalogue books & physical copies if empty
+    book_count = conn.execute("SELECT COUNT(*) AS cnt FROM books").fetchone()["cnt"]
+    if book_count == 0:
+        starter_books = [
+            ("BK001", "Introduction to Algorithms", "Thomas H. Cormen", "9780262046305", "A1", "BK001-A"),
+            ("BK002", "Clean Code", "Robert C. Martin", "9780132350884", "A2", "BK002-A"),
+            ("BK003", "Database System Concepts", "Abraham Silberschatz", "9780078022159", "B1", "BK003-A"),
+            ("BK004", "Python Crash Course", "Eric Matthes", "9781593279288", "C1", "BK004-A"),
         ]
-        cur.executemany(
-            """
-            INSERT INTO users (user_code, full_name, email, role, password_hash, approval_status, registered_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            sample_users,
-        )
+        for book_id, title, author, isbn, shelf, copy_code in starter_books:
+            cur = conn.execute(
+                "INSERT INTO books (book_id, title, author, isbn, shelf) VALUES (?, ?, ?, ?, ?)",
+                (book_id, title, author, isbn, shelf),
+            )
+            conn.execute(
+                "INSERT INTO copies (book_id, copy_code, status) VALUES (?, ?, 'available')",
+                (cur.lastrowid, copy_code),
+            )
 
-        # Sample loans: one currently borrowed, one already returned
-        cur.executemany(
-            """
-            INSERT INTO loans (user_code, book_id, book_title, borrowed_date, due_date, returned_date, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("STU001", "BK001", "Introduction to Algorithms", "2026-11-28", "2026-12-12", None, "borrowed"),
-                ("STU001", "BK004", "Clean Code", "2026-11-10", "2026-11-24", "2026-11-22", "returned"),
-            ],
-        )
-
-        # Sample fines: one unpaid, one paid, one waived
-        cur.executemany(
-            """
-            INSERT INTO fines (user_code, book_title, days_overdue, amount_ngn, status, updated_at, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("STU001", "Database System Concepts", 4, 2000.0, "unpaid", now_str, "Overdue return"),
-                ("STU001", "Operating System Concepts", 2, 1000.0, "paid", now_str, "Paid by user"),
-                ("STU001", "Computer Networks", 1, 0.0, "waived", now_str, "Waived by STAFF01: First offense"),
-            ],
-        )
-
-        cur.execute(
+    # Seed one sample flagged checkout for staff review if empty
+    flagged_count = conn.execute("SELECT COUNT(*) AS cnt FROM flagged_checkouts").fetchone()["cnt"]
+    if flagged_count == 0:
+        conn.execute(
             """
             INSERT INTO flagged_checkouts
                 (user_code, guess_1, conf_1, guess_2, conf_2, guess_3, conf_3, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_review')
             """,
-            (
-                "STU001",
-                "Python Crash Course",
-                0.54,
-                "Automate the Boring Stuff",
-                0.29,
-                "Fluent Python",
-                0.11,
-                "pending_review",
-            ),
+            ("STU001", "Python Crash Course", 0.54, "Clean Code", 0.29, "Introduction to Algorithms", 0.11),
         )
 
+    _sync_vision_catalogue(conn)
     conn.commit()
     conn.close()
+
+
+def _resolve_staff_id(conn: sqlite3.Connection, staff_code: str):
+    row = conn.execute(
+        "SELECT id FROM staff WHERE UPPER(username) = UPPER(?)",
+        (staff_code.strip(),),
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def log_audit(actor_code: str, action: str, target: str, details: str):
     conn = get_connection()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        """
-        INSERT INTO audit_log (timestamp, actor_code, action, target, details)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (now_str, actor_code, action, target, details),
-    )
+    staff_id = _resolve_staff_id(conn, actor_code)
+    backend_db.write_audit(conn, staff_id, action, target, f"[{actor_code}] {details}")
     conn.commit()
     conn.close()
 
 
-def register_new_user(full_name: str, email: str, password: str) -> str:
-    conn = get_connection()
-    cur = conn.cursor()
-    count = cur.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'user'").fetchone()["cnt"]
-    new_user_code = f"STU{count + 1:03d}"
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def save_passport_photo(uploaded_file) -> str:
+    """Save an uploaded passport photo to app/uploads/photos and return its path."""
+    if uploaded_file is None:
+        return ""
+    photos_dir = Path(__file__).resolve().parent / "uploads" / "photos"
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{Path(uploaded_file.name).name}"
+    target_path = photos_dir / safe_name
+    target_path.write_bytes(uploaded_file.getbuffer())
+    return str(target_path)
 
-    cur.execute(
-        """
-        INSERT INTO users (user_code, full_name, email, role, password_hash, approval_status, registered_at)
-        VALUES (?, ?, ?, 'user', ?, 'pending', ?)
-        """,
-        (new_user_code, full_name.strip(), email.strip(), hash_password(password), now_str),
+
+def register_new_user(
+    full_name: str,
+    email: str,
+    password: str,
+    phone: str = "",
+    photo_path: str = "",
+) -> str:
+    base_username = email.strip().split("@")[0] if "@" in email else email.strip()
+    ok, msg, data = backend_db.register_user(
+        username=base_username,
+        password=password,
+        full_name=full_name.strip(),
+        photo_path=photo_path,
+        db_path=DB_PATH,
     )
-    conn.commit()
-    conn.close()
-    log_audit(new_user_code, "user_registered", new_user_code, f"New registration for {full_name} (Pending approval)")
+    if not ok:
+        fallback_username = f"{base_username}_{datetime.now().strftime('%H%M%S')}"
+        ok, msg, data = backend_db.register_user(
+            username=fallback_username,
+            password=password,
+            full_name=full_name.strip(),
+            photo_path=photo_path,
+            db_path=DB_PATH,
+        )
+    if not ok or not data:
+        raise ValueError(msg)
+
+    new_user_code = data["user_code"]
+    extra = []
+    if phone.strip():
+        extra.append(f"phone={phone.strip()}")
+    if photo_path:
+        extra.append(f"photo={photo_path}")
+    suffix = f" ({', '.join(extra)})" if extra else ""
+    log_audit(
+        new_user_code,
+        "user_registered",
+        new_user_code,
+        f"New registration for {full_name} ({email}){suffix}",
+    )
     return new_user_code
 
+def _row_get(row, key: str, default=""):
+    if row is None:
+        return default
+    try:
+        val = row[key]
+        return default if val is None else val
+    except (IndexError, KeyError):
+        return default
 
 def get_user_by_code(user_code: str):
+    code = user_code.strip()
     conn = get_connection()
-    row = conn.execute(
-        "SELECT * FROM users WHERE UPPER(user_code) = UPPER(?)",
-        (user_code.strip(),),
+
+    # Check staff table first
+    staff = conn.execute(
+        "SELECT * FROM staff WHERE UPPER(username) = UPPER(?)",
+        (code,),
+    ).fetchone()
+    if staff:
+        conn.close()
+        return {
+            "id": _row_get(staff, "id"),
+            "user_code": _row_get(staff, "username"),
+            "full_name": _row_get(staff, "full_name") or _row_get(staff, "username"),
+            "email": f"{str(_row_get(staff, 'username')).lower()}@library.edu",
+            "role": "staff",
+            "password_hash": _row_get(staff, "password_hash"),
+            "approval_status": "approved",
+            "registered_at": _row_get(staff, "created_at", ""),
+        }
+
+    # Check users table (by user_code or username)
+    user = conn.execute(
+        "SELECT * FROM users WHERE UPPER(user_code) = UPPER(?) OR UPPER(username) = UPPER(?)",
+        (code, code),
     ).fetchone()
     conn.close()
-    return dict(row) if row else None
+    if not user:
+        return None
+
+    return {
+        "id": _row_get(user, "id"),
+        "user_code": _row_get(user, "user_code"),
+        "qr_token": _row_get(user, "qr_token"),
+        "full_name": _row_get(user, "full_name") or _row_get(user, "username"),
+        "email": _row_get(user, "username"),
+        "role": "user",
+        "password_hash": _row_get(user, "password_hash"),
+        "approval_status": _row_get(user, "status", "pending"),
+        "registered_at": _row_get(user, "created_at", ""),
+    }
 
 
 def get_all_users():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT user_code, full_name, email, role, approval_status, registered_at FROM users ORDER BY id DESC"
+        """
+        SELECT user_code, full_name, username AS email, 'user' AS role,
+               status AS approval_status, created_at AS registered_at
+        FROM users
+        ORDER BY id DESC
+        """
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -200,63 +301,106 @@ def get_all_users():
 def get_pending_users():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT id, user_code, full_name, email, approval_status, registered_at FROM users WHERE approval_status = 'pending'"
+        """
+        SELECT id, user_code, full_name, username AS email,
+               status AS approval_status, created_at AS registered_at
+        FROM users
+        WHERE status = 'pending'
+        ORDER BY id DESC
+        """
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
 def update_user_approval(user_code: str, new_status: str, staff_code: str):
+    # Map UI 'rejected' to backend schema's 'deactivated'
+    mapped_status = "deactivated" if new_status == "rejected" else new_status
     conn = get_connection()
-    conn.execute(
-        "UPDATE users SET approval_status = ? WHERE user_code = ?",
-        (new_status, user_code),
-    )
-    conn.commit()
+    user = conn.execute("SELECT id FROM users WHERE user_code = ?", (user_code,)).fetchone()
+    staff_id = _resolve_staff_id(conn, staff_code)
     conn.close()
-    log_audit(staff_code, f"user_{new_status}", user_code, f"Set approval_status to {new_status}")
+
+    if user:
+        backend_db.set_user_status(staff_id, user["id"], mapped_status, db_path=DB_PATH)
 
 
-def borrow_book(user_code: str, book_id: str, book_title: str):
+def borrow_book(user_code: str, book_id: str, book_title: str = ""):
+    """Bridge UI borrow action to backend/loan_logic.py using copy_code (e.g., BK001-A or BK001)."""
     conn = get_connection()
-    today = datetime.now()
-    borrowed_date = today.strftime("%Y-%m-%d")
-    due_date = (today + timedelta(days=14)).strftime("%Y-%m-%d")
-    conn.execute(
-        """
-        INSERT INTO loans (user_code, book_id, book_title, borrowed_date, due_date, returned_date, status)
-        VALUES (?, ?, ?, ?, ?, NULL, 'borrowed')
-        """,
-        (user_code, book_id.strip().upper(), book_title.strip(), borrowed_date, due_date),
-    )
-    conn.commit()
+    user = conn.execute("SELECT id FROM users WHERE UPPER(user_code) = UPPER(?)", (user_code.strip(),)).fetchone()
+    if not user:
+        conn.close()
+        raise ValueError("User not found.")
+
+    code = book_id.strip().upper()
+    # Accept either exact copy_code (BK001-A) or book_id (BK001 -> first available copy)
+    copy = conn.execute("SELECT copy_code FROM copies WHERE UPPER(copy_code) = ?", (code,)).fetchone()
+    if not copy:
+        copy = conn.execute(
+            """
+            SELECT copies.copy_code
+            FROM copies
+            JOIN books ON books.id = copies.book_id
+            WHERE UPPER(books.book_id) = ? AND copies.status = 'available'
+            LIMIT 1
+            """,
+            (code,),
+        ).fetchone()
     conn.close()
-    log_audit(user_code, "borrow_book", book_id, f"Borrowed '{book_title}' (Due: {due_date})")
+
+    if not copy:
+        raise ValueError(f"No available copy found for '{code}'. Try a valid copy code like BK001-A.")
+
+    ok, msg, _due = backend_loans.borrow_book(user["id"], copy["copy_code"], db_path=DB_PATH)
+    if not ok:
+        raise ValueError(msg)
+    log_audit(user_code, "borrow_book", copy["copy_code"], msg)
 
 
 def return_book(loan_id: int, user_code: str):
+    """Close open loan via backend/loan_logic.py so overdue fines calculate automatically."""
     conn = get_connection()
-    returned_date = datetime.now().strftime("%Y-%m-%d")
-    row = conn.execute("SELECT book_title FROM loans WHERE id = ?", (loan_id,)).fetchone()
-    title = row["book_title"] if row else "Book"
-    conn.execute(
+    row = conn.execute(
         """
-        UPDATE loans
-        SET status = 'returned', returned_date = ?
-        WHERE id = ?
+        SELECT copies.copy_code, books.title
+        FROM loans
+        JOIN copies ON copies.id = loans.copy_id
+        JOIN books ON books.id = copies.book_id
+        WHERE loans.id = ?
         """,
-        (returned_date, loan_id),
-    )
-    conn.commit()
+        (loan_id,),
+    ).fetchone()
     conn.close()
-    log_audit(user_code, "return_book", f"loan_{loan_id}", f"Returned '{title}' on {returned_date}")
+
+    if not row:
+        raise ValueError("Loan record not found.")
+
+    ok, msg, _fine = backend_loans.return_book(row["copy_code"], db_path=DB_PATH)
+    if not ok:
+        raise ValueError(msg)
+    log_audit(user_code, "return_book", row["copy_code"], f"Returned '{row['title']}': {msg}")
 
 
 def get_loans_for_user(user_code: str):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT id, book_id, book_title, borrowed_date, due_date, returned_date, status FROM loans WHERE user_code = ? ORDER BY id DESC",
-        (user_code,),
+        """
+        SELECT loans.id,
+               copies.copy_code AS book_id,
+               books.title AS book_title,
+               loans.loan_date AS borrowed_date,
+               loans.due_date,
+               loans.return_date AS returned_date,
+               CASE WHEN loans.return_date IS NULL THEN 'borrowed' ELSE 'returned' END AS status
+        FROM loans
+        JOIN users ON users.id = loans.user_id
+        JOIN copies ON copies.id = loans.copy_id
+        JOIN books ON books.id = copies.book_id
+        WHERE UPPER(users.user_code) = UPPER(?)
+        ORDER BY loans.id DESC
+        """,
+        (user_code.strip(),),
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -264,7 +408,23 @@ def get_loans_for_user(user_code: str):
 
 def get_all_loans():
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM loans ORDER BY id DESC").fetchall()
+    rows = conn.execute(
+        """
+        SELECT loans.id,
+               users.user_code,
+               copies.copy_code AS book_id,
+               books.title AS book_title,
+               loans.loan_date AS borrowed_date,
+               loans.due_date,
+               loans.return_date AS returned_date,
+               CASE WHEN loans.return_date IS NULL THEN 'borrowed' ELSE 'returned' END AS status
+        FROM loans
+        JOIN users ON users.id = loans.user_id
+        JOIN copies ON copies.id = loans.copy_id
+        JOIN books ON books.id = copies.book_id
+        ORDER BY loans.id DESC
+        """
+    ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -272,8 +432,23 @@ def get_all_loans():
 def get_fines_for_user(user_code: str):
     conn = get_connection()
     rows = conn.execute(
-        "SELECT id, book_title, days_overdue, amount_ngn, status, updated_at, note FROM fines WHERE user_code = ? ORDER BY id DESC",
-        (user_code,),
+        """
+        SELECT fines.id,
+               books.title AS book_title,
+               fines.days_overdue,
+               fines.amount AS amount_ngn,
+               fines.status,
+               COALESCE(fines.paid_at, loans.return_date, '') AS updated_at,
+               COALESCE(fines.waive_reason, 'Overdue fine') AS note
+        FROM fines
+        JOIN loans ON loans.id = fines.loan_id
+        JOIN users ON users.id = loans.user_id
+        JOIN copies ON copies.id = loans.copy_id
+        JOIN books ON books.id = copies.book_id
+        WHERE UPPER(users.user_code) = UPPER(?)
+        ORDER BY fines.id DESC
+        """,
+        (user_code.strip(),),
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -281,57 +456,58 @@ def get_fines_for_user(user_code: str):
 
 def get_all_fines():
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM fines ORDER BY id DESC").fetchall()
+    rows = conn.execute(
+        """
+        SELECT fines.id,
+               users.user_code,
+               books.title AS book_title,
+               fines.days_overdue,
+               fines.amount AS amount_ngn,
+               fines.status,
+               COALESCE(fines.paid_at, loans.return_date, '') AS updated_at,
+               COALESCE(fines.waive_reason, '') AS note
+        FROM fines
+        JOIN loans ON loans.id = fines.loan_id
+        JOIN users ON users.id = loans.user_id
+        JOIN copies ON copies.id = loans.copy_id
+        JOIN books ON books.id = copies.book_id
+        ORDER BY fines.id DESC
+        """
+    ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
 def get_unpaid_fines():
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM fines WHERE status = 'unpaid' ORDER BY id DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    return [f for f in get_all_fines() if f["status"] == "unpaid"]
 
 
 def pay_fine(fine_id: int, user_code: str):
     conn = get_connection()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    row = conn.execute("SELECT amount_ngn, book_title FROM fines WHERE id = ?", (fine_id,)).fetchone()
+    row = conn.execute("SELECT amount FROM fines WHERE id = ?", (fine_id,)).fetchone()
     conn.execute(
-        """
-        UPDATE fines
-        SET status = 'paid', updated_at = ?, note = 'Paid by user'
-        WHERE id = ?
-        """,
+        "UPDATE fines SET status = 'paid', paid_at = ? WHERE id = ?",
         (now_str, fine_id),
     )
     conn.commit()
     conn.close()
     if row:
-        log_audit(user_code, "pay_fine", f"fine_{fine_id}", f"Paid NGN {row['amount_ngn']} for '{row['book_title']}'")
+        log_audit(user_code, "pay_fine", f"fine:{fine_id}", f"Paid NGN {row['amount']}")
 
 
 def waive_fine(fine_id: int, reason: str, staff_code: str):
     conn = get_connection()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    row = conn.execute("SELECT user_code, amount_ngn FROM fines WHERE id = ?", (fine_id,)).fetchone()
-    note = f"Waived by {staff_code}: {reason}"
-    conn.execute(
-        """
-        UPDATE fines
-        SET amount_ngn = 0.0, status = 'waived', updated_at = ?, note = ?
-        WHERE id = ?
-        """,
-        (now_str, note, fine_id),
-    )
-    conn.commit()
+    staff_id = _resolve_staff_id(conn, staff_code)
     conn.close()
-    details = f"Waived NGN {row['amount_ngn']} for {row['user_code']}. Reason: {reason}" if row else reason
-    log_audit(staff_code, "waive_fine", f"fine_{fine_id}", details)
+    ok, msg = backend_loans.waive_fine(staff_id, fine_id, reason, db_path=DB_PATH)
+    if not ok:
+        raise ValueError(msg)
 
 
 def get_flagged_checkouts():
     conn = get_connection()
+    _ensure_integration_tables(conn)
     rows = conn.execute("SELECT * FROM flagged_checkouts WHERE status = 'pending_review'").fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -339,14 +515,11 @@ def get_flagged_checkouts():
 
 def confirm_flagged_checkout(checkout_id: int, confirmed_book: str, staff_code: str):
     conn = get_connection()
+    _ensure_integration_tables(conn)
     row = conn.execute("SELECT user_code FROM flagged_checkouts WHERE id = ?", (checkout_id,)).fetchone()
     user_code = row["user_code"] if row else "UNKNOWN"
     conn.execute(
-        """
-        UPDATE flagged_checkouts
-        SET status = 'confirmed', confirmed_book = ?
-        WHERE id = ?
-        """,
+        "UPDATE flagged_checkouts SET status = 'confirmed', confirmed_book = ? WHERE id = ?",
         (confirmed_book, checkout_id),
     )
     conn.commit()
@@ -354,13 +527,35 @@ def confirm_flagged_checkout(checkout_id: int, confirmed_book: str, staff_code: 
     log_audit(
         staff_code,
         "confirm_book_match",
-        f"checkout_{checkout_id}",
+        f"checkout:{checkout_id}",
         f"Confirmed '{confirmed_book}' for user {user_code}",
     )
 
-
 def get_audit_logs():
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC").fetchall()
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(audit_log)").fetchall()}
+
+    ts_col = None
+    for candidate in ("created_at", "timestamp", "logged_at", "time"):
+        if candidate in cols:
+            ts_col = candidate
+            break
+
+    ts_expr = f"audit_log.{ts_col} AS timestamp" if ts_col else "'' AS timestamp"
+    order_by = f"audit_log.{ts_col} DESC, audit_log.id DESC" if ts_col else "audit_log.id DESC"
+
+    rows = conn.execute(
+        f"""
+        SELECT audit_log.id,
+               {ts_expr},
+               COALESCE(staff.username, 'SYSTEM') AS actor_code,
+               audit_log.action,
+               COALESCE(audit_log.target, '') AS target,
+               COALESCE(audit_log.details, '') AS details
+        FROM audit_log
+        LEFT JOIN staff ON staff.id = audit_log.staff_id
+        ORDER BY {order_by}
+        """
+    ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
