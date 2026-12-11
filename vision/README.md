@@ -26,7 +26,8 @@ Install extra packages: `pip install -r requirements-vision.txt`
 
 - Live YOLO detection works with DroidCam through OBS Virtual Camera. Press `S` to save one crop per detection and `Q` to quit.
 - Heavy overlap can produce merged or extra boxes. For the demo, place books cover-up with a small gap.
-- OCR was tested manually on saved crops. Catalogue matching and checkout integration are pending.
+- OCR was tested manually on saved crops.
+- `checkout_bridge.py` connects vision to the backend: it matches each crop and then logs the loan or flags it for staff (with the photo). Its OCR matcher refuses to be confident when two books score close together, such as the two Bukar Usman books. Replayed on the 50 OCR readings in `book_matches.csv`, only 1 was confident enough to lend automatically; the rest would go to staff. The image matcher is still needed before most checkouts can be automatic.
 
 From the repo root, with OBS Virtual Camera running and the model checkpoint
 saved locally at `weights/book_detector_v2_best.pt`, run:
@@ -34,3 +35,21 @@ saved locally at `weights/book_detector_v2_best.pt`, run:
 ```powershell
 python .\vision\live_book_detector.py --camera 1
 ```
+
+## Checkout bridge
+
+Turn saved crops (press `S` in the live detector) into loans or staff-review flags. Run from the repo root:
+
+```powershell
+# preview the decisions without logging anything
+python .\vision\checkout_bridge.py --user LIB1A2B3C --dry-run C:\path\to\book-crops-folder
+
+# log them for real
+python .\vision\checkout_bridge.py --user LIB1A2B3C C:\path\to\book-crops-folder
+
+# use matches from the image matcher instead of OCR (JSON in the format above)
+python .\vision\checkout_bridge.py --user LIB1A2B3C --matches matches.json
+```
+
+`--qr <token>` can be used instead of `--user` once card scanning exists. Tests: `python vision/test_bridge.py`.
+

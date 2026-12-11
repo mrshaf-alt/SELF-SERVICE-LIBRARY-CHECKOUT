@@ -3,3 +3,5 @@ open_clip_torch
 torch
 rapidfuzz
 numpy
+easyocr
+opencv-python
