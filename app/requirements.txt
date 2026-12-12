@@ -1,5 +1,0 @@
-streamlit>=1.50
-pandas
-Pillow
-qrcode[pil]
-zxing-cpp
