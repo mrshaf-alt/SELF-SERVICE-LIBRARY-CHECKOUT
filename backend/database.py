@@ -1,0 +1,311 @@
+"""Database layer for Group 5 Self-Service Library Checkout.
+Tables come from schema.sql (the single source of truth).
+Every function returns (success, message) or (success, message, data) so the app can show the message."""
+import io
+import os
+import re
+import sqlite3
+import secrets
+import hashlib
+from pathlib import Path
+
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("LIBRARY_DB", BASE_DIR / "library.db"))
+SCHEMA_PATH = BASE_DIR / "schema.sql"
+# passport photos are personal data: this folder is in .gitignore and must never be uploaded to GitHub
+PHOTO_DIR = Path(os.environ.get("LIBRARY_PHOTOS", BASE_DIR / "photos"))
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+# camera crops of uncertain book matches, shown to staff on the review tab (also in .gitignore)
+CROP_DIR = Path(os.environ.get("LIBRARY_CROPS", BASE_DIR / "crops"))
+
+
+def get_connection(db_path=None):
+    """Create and return a connection to the SQLite database."""
+    connection = sqlite3.connect(db_path or DB_PATH)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+# columns added after the first version of the users table
+NEW_USER_COLUMNS = ("email", "phone", "address")
+
+
+def initialize_database(db_path=None):
+    """Create all tables from schema.sql (safe to run more than once).
+    An existing library.db made before email, phone and address were added gets those columns first."""
+    connection = get_connection(db_path)
+    existing = [row["name"] for row in connection.execute("PRAGMA table_info(users)")]
+    if existing:
+        for column in NEW_USER_COLUMNS:
+            if column not in existing:
+                connection.execute(f"ALTER TABLE users ADD COLUMN {column} TEXT")
+    connection.executescript(SCHEMA_PATH.read_text())
+    connection.commit()
+    connection.close()
+
+
+# ---------- passwords ----------
+def hash_password(password):
+    salt = secrets.token_hex(8)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
+    return f"{salt}${digest}"
+
+
+def check_password(password, stored):
+    salt, digest = stored.split("$")
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex() == digest
+
+
+# ---------- settings and audit ----------
+def get_setting(key, db_path=None):
+    connection = get_connection(db_path)
+    row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    connection.close()
+    return float(row["value"])
+
+
+def set_setting(staff_id, key, value, db_path=None):
+    connection = get_connection(db_path)
+    connection.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+    write_audit(connection, staff_id, "change_setting", key, str(value))
+    connection.commit()
+    connection.close()
+    return True, "Setting updated."
+
+
+def write_audit(connection, staff_id, action, target="", details=""):
+    connection.execute(
+        "INSERT INTO audit_log (staff_id, action, target, details) VALUES (?, ?, ?, ?)",
+        (staff_id, action, target, details))
+
+
+# ---------- staff ----------
+def add_staff(username, password, full_name="", db_path=None):
+    connection = get_connection(db_path)
+    try:
+        connection.execute("INSERT INTO staff (username, password_hash, full_name) VALUES (?, ?, ?)",
+                           (username, hash_password(password), full_name))
+        connection.commit()
+        return True, "Staff added."
+    except sqlite3.IntegrityError:
+        return False, "That staff username already exists."
+    finally:
+        connection.close()
+
+
+# ---------- catalogue ----------
+def add_book(book_id, title, author, isbn, shelf, copy_code, db_path=None):
+    """Add a book and its first physical copy (copy_code like BK001-A)."""
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.execute(
+            "INSERT INTO books (book_id, title, author, isbn, shelf) VALUES (?, ?, ?, ?, ?)",
+            (book_id, title, author, isbn, shelf))
+        connection.execute("INSERT INTO copies (book_id, copy_code) VALUES (?, ?)",
+                           (cursor.lastrowid, copy_code))
+        connection.commit()
+        return True, "Book added successfully."
+    except sqlite3.IntegrityError:
+        return False, "A book or copy with this code already exists."
+    finally:
+        connection.close()
+
+
+def add_copy(book_id, copy_code, db_path=None):
+    """Add another physical copy of a book already in the catalogue (book_id like BK001)."""
+    connection = get_connection(db_path)
+    try:
+        book = connection.execute("SELECT id FROM books WHERE book_id = ?", (book_id,)).fetchone()
+        if book is None:
+            return False, "Book not found."
+        connection.execute("INSERT INTO copies (book_id, copy_code) VALUES (?, ?)", (book["id"], copy_code))
+        connection.commit()
+        return True, "Copy added."
+    except sqlite3.IntegrityError:
+        return False, "That copy code already exists."
+    finally:
+        connection.close()
+
+
+def get_books(db_path=None):
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT books.*, copies.copy_code, copies.status AS copy_status "
+        "FROM books JOIN copies ON copies.book_id = books.id ORDER BY books.book_id").fetchall()
+    connection.close()
+    return rows
+
+
+# ---------- users and cards ----------
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def clean_phone(phone):
+    """Remove spaces, dashes and brackets. Returns the number, or None if it is not 7 to 15 digits
+    (an optional + at the start is kept, e.g. +2348012345678 or 08012345678)."""
+    number = re.sub(r"[\s\-()]", "", phone or "")
+    return number if re.fullmatch(r"\+?\d{7,15}", number) else None
+
+
+def check_registration(username, password, full_name, email, phone, address):
+    """Return an error message for the first missing or invalid detail, or None if all are fine."""
+    required = {"Full name": full_name, "Username": username, "Password": password,
+                "Email": email, "Phone number": phone, "Address": address}
+    for label, value in required.items():
+        if not (value or "").strip():
+            return f"{label} is required."
+    if not EMAIL_PATTERN.match(email.strip()):
+        return "Enter a valid email address, e.g. name@example.com."
+    if clean_phone(phone) is None:
+        return "Enter a valid phone number, e.g. 08012345678 or +2348012345678."
+    if len(address.strip()) < 5:
+        return "Enter your full address."
+    return None
+
+
+def prepare_photo(image_bytes):
+    """Check a passport photo (camera snapshot or uploaded JPG/PNG) and shrink it to at most 600 px.
+    Returns (jpeg_bytes, None) or (None, error message)."""
+    if not image_bytes:
+        return None, "A passport photograph is required. Take one with the camera or upload one."
+    if len(image_bytes) > MAX_PHOTO_BYTES:
+        return None, "The photo is larger than 5 MB. Use a smaller photo."
+    try:
+        image = Image.open(io.BytesIO(image_bytes))
+        image = ImageOps.exif_transpose(image).convert("RGB")   # phone photos: apply their rotation
+    except (UnidentifiedImageError, OSError):
+        return None, "That file is not a photo. Use a JPG or PNG image."
+    if min(image.size) < 100:
+        return None, "The photo is too small. Use one at least 100 pixels wide and high."
+    image.thumbnail((600, 600))
+    output = io.BytesIO()
+    image.save(output, "JPEG", quality=88)
+    return output.getvalue(), None
+
+
+def photo_file(photo_path):
+    """Full path of a stored photo, or None if there is none."""
+    if not photo_path:
+        return None
+    path = PHOTO_DIR / Path(photo_path).name
+    return path if path.exists() else None
+
+
+def register_user(username, password, full_name, email, phone, address, photo_bytes, db_path=None):
+    """Register a new user. Full name, username, password, email, phone, address and a passport
+    photo (camera snapshot or upload, as bytes) are all required. Status starts as 'pending' until staff approve."""
+    error = check_registration(username, password, full_name, email, phone, address)
+    if error:
+        return False, error, None
+    photo, error = prepare_photo(photo_bytes)
+    if error:
+        return False, error, None
+    user_code = "LIB" + secrets.token_hex(3).upper()
+    qr_token = secrets.token_urlsafe(24)             # unguessable, goes inside the QR
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.execute(
+            "INSERT INTO users (user_code, qr_token, username, password_hash, full_name, "
+            "email, phone, address, photo_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_code, qr_token, username.strip(), hash_password(password), full_name.strip(),
+             email.strip().lower(), clean_phone(phone), address.strip(), f"{user_code}.jpg"))
+        PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+        (PHOTO_DIR / f"{user_code}.jpg").write_bytes(photo)
+        connection.commit()
+        return True, "Registered. Waiting for staff approval.", {
+            "user_id": cursor.lastrowid, "user_code": user_code, "qr_token": qr_token}
+    except sqlite3.IntegrityError as error:
+        if "email" in str(error).lower():
+            return False, "That email is already registered.", None
+        return False, "That username already exists.", None
+    finally:
+        connection.close()
+
+
+def set_user_status(staff_id, user_id, status, db_path=None):
+    """Staff approve, deactivate or re-approve a card. Logged in the audit log."""
+    if status not in ("pending", "approved", "deactivated"):
+        return False, "Invalid status."
+    connection = get_connection(db_path)
+    connection.execute("UPDATE users SET status = ? WHERE id = ?", (status, user_id))
+    write_audit(connection, staff_id, f"user_{status}", f"user:{user_id}")
+    connection.commit()
+    connection.close()
+    return True, f"User is now {status}."
+
+
+def get_user_by_qr(qr_token, db_path=None):
+    """Return the user only if the card exists AND is approved, otherwise None."""
+    connection = get_connection(db_path)
+    row = connection.execute(
+        "SELECT * FROM users WHERE qr_token = ? AND status = 'approved'", (qr_token,)).fetchone()
+    connection.close()
+    return row
+
+
+def get_users(db_path=None):
+    connection = get_connection(db_path)
+    rows = connection.execute("SELECT * FROM users ORDER BY full_name").fetchall()
+    connection.close()
+    return rows
+
+
+def get_pending_users(db_path=None):
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT * FROM users WHERE status = 'pending' ORDER BY created_at").fetchall()
+    connection.close()
+    return rows
+
+
+def get_user(user_id, db_path=None):
+    connection = get_connection(db_path)
+    row = connection.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    connection.close()
+    return row
+
+
+def get_staff(staff_id=None, username=None, db_path=None):
+    """Look staff up by id or by username."""
+    connection = get_connection(db_path)
+    if staff_id is not None:
+        row = connection.execute("SELECT * FROM staff WHERE id = ?", (staff_id,)).fetchone()
+    else:
+        row = connection.execute("SELECT * FROM staff WHERE username = ?", (username,)).fetchone()
+    connection.close()
+    return row
+
+
+def authenticate(login, password, db_path=None):
+    """Check a login. Staff sign in with their username; users with their username or user code.
+    Returns ('staff', row), ('user', row) or (None, None). A pending or deactivated user can still
+    sign in to see their status, but borrow_book refuses them."""
+    login = login.strip()
+    connection = get_connection(db_path)
+    staff = connection.execute("SELECT * FROM staff WHERE username = ?", (login,)).fetchone()
+    user = connection.execute(
+        "SELECT * FROM users WHERE username = ? OR UPPER(user_code) = UPPER(?)", (login, login)).fetchone()
+    connection.close()
+    if staff is not None and check_password(password, staff["password_hash"]):
+        return "staff", staff
+    if user is not None and check_password(password, user["password_hash"]):
+        return "user", user
+    return None, None
+
+
+def get_audit_log(db_path=None):
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT audit_log.id, audit_log.timestamp, staff.username AS staff, audit_log.action, "
+        "audit_log.target, audit_log.details FROM audit_log "
+        "LEFT JOIN staff ON staff.id = audit_log.staff_id ORDER BY audit_log.id DESC").fetchall()
+    connection.close()
+    return rows
+
+
+if __name__ == "__main__":
+    initialize_database()
+    print("Library database initialized successfully.")
