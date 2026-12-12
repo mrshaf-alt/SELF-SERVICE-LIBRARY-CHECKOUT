@@ -1,0 +1,8 @@
+# Streamlit settings for the library app. Run the app from the repo root: streamlit run app/main_app.py
+[server]
+# passport photos are limited to 5 MB in the backend; show the same limit on the upload box
+maxUploadSize = 5
+
+[client]
+# hide Streamlit's developer menu (Deploy button) from library users
+toolbarMode = "minimal"

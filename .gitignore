@@ -221,5 +221,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-
+backend/library.db
 /weights/
+
+
+# local databases and model weights (keep weights in Drive)
+*.db
+weights/
+# passport photos are personal data: never upload them
+backend/photos/
+# camera crops of uncertain matches (kept for staff review)
+backend/crops/
+# image matcher index: rebuild it from the reference photos with image_matcher.py build
+vision/matcher_index.npz

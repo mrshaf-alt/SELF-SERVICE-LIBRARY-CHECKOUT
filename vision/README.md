@@ -14,6 +14,7 @@ For each detected book, return:
 
 - Confidence at or above the agreed threshold: the loan can be logged.
 - Below the threshold: write a row to the `flagged_checkouts` table (see `backend/schema.sql`) for staff review. Never log it silently.
+- Both cases are handled by one backend call: `loan_logic.checkout_from_match(user_id, match)`. It reads the threshold from the `match_threshold` setting (placeholder 0.80) and either logs the loan or flags it.
 
 ## Evaluation
 
@@ -25,7 +26,9 @@ Install extra packages: `pip install -r requirements-vision.txt`
 
 - Live YOLO detection works with DroidCam through OBS Virtual Camera. Press `S` to save one crop per detection and `Q` to quit.
 - Heavy overlap can produce merged or extra boxes. For the demo, place books cover-up with a small gap.
-- OCR was tested manually on saved crops. Catalogue matching and checkout integration are pending.
+- OCR was tested manually on saved crops.
+- `checkout_bridge.py` connects vision to the backend: it matches each crop and then logs the loan or flags it for staff (with the photo). Its OCR matcher refuses to be confident when two books score close together, such as the two Bukar Usman books. Replayed on the 50 OCR readings in `book_matches.csv`, only 1 was confident enough to lend automatically; the rest would go to staff. `image_matcher.py` (CLIP) is written and tested with drawn covers; it needs the reference photos before it can be run on real books.
+- `train_yolo_colab.ipynb` trains, tests and saves the detector in Colab; it needs the labelled stack photos.
 
 From the repo root, with OBS Virtual Camera running and the model checkpoint
 saved locally at `weights/book_detector_v2_best.pt`, run:
@@ -33,3 +36,55 @@ saved locally at `weights/book_detector_v2_best.pt`, run:
 ```powershell
 python .\vision\live_book_detector.py --camera 1
 ```
+
+## Checkout bridge
+
+Turn saved crops (press `S` in the live detector) into loans or staff-review flags. Run from the repo root:
+
+```powershell
+# preview the decisions without logging anything
+python .\vision\checkout_bridge.py --user LIB1A2B3C --dry-run C:\path\to\book-crops-folder
+
+# log them for real
+python .\vision\checkout_bridge.py --user LIB1A2B3C C:\path\to\book-crops-folder
+
+# use matches from the image matcher instead of OCR (JSON in the format above)
+python .\vision\checkout_bridge.py --user LIB1A2B3C --matches matches.json
+```
+
+`--qr <token>` can be used instead of `--user` once card scanning exists. Tests: `python vision/test_bridge.py`.
+
+## Image matcher
+
+1. Photograph every copy: the front cover and the spine, plain background, good light. Name each file by its copy code: `BK001-A_front.jpg`, `BK001-A_spine.jpg` (more photos per copy are fine: `BK001-A_front2.jpg`). Keep the photos in Drive.
+2. Build the index (downloads the CLIP model the first time):
+
+```powershell
+python .\vision\image_matcher.py build C:\path\to\reference-photos
+```
+
+It lists any catalogue copies that still have no photos.
+
+3. Name crops, or check out straight away:
+
+```powershell
+python .\vision\image_matcher.py match C:\path\to\book-crops-folder
+python .\vision\checkout_bridge.py --user LIB1A2B3C --matcher image C:\path\to\book-crops-folder
+```
+
+`MIN_SIMILARITY` (0.75) and `TEMPERATURE` (100) at the top of `image_matcher.py` are starting values; tune them with the evaluation results. Tests: `python vision/test_matcher.py`.
+
+## Training the detector
+
+Open `vision/train_yolo_colab.ipynb` in Google Colab (File > Upload notebook), choose a T4 GPU, set the Roboflow dataset `VERSION` in cell 3 and run all cells. It saves `book_detector_v3_best.pt`, the training log and the test results to Drive.
+
+## Checkout kiosk
+
+`app/kiosk.py` joins everything up on one screen: the student shows the QR code on their library card, photographs their books, and each book is found (`kiosk_pipeline.py` with YOLO), named (image matcher, or OCR if its index is not built) and borrowed or sent to staff. Without detector weights or a matcher it still works by the manual copy list. Staff print cards from the **Library Cards** tab of the main app.
+
+```powershell
+streamlit run .\app\kiosk.py
+```
+
+Put the detector weights in `weights/` (`book_detector_v3_best.pt`, or v2) and build the matcher index before a camera demo. The kiosk's "Kiosk setup" panel shows what it found. Tests: `python app/test_cards.py`.
+
