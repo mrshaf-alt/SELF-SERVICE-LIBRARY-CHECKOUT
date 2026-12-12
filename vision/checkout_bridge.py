@@ -6,27 +6,22 @@ Flow for each cropped book photo:
     not sure                                               ->  row in flagged_checkouts for staff
 
 Matchers (--matcher):
-    ocr   (default) reads the cover/spine text with EasyOCR and compares it with the catalogue
-          in the backend database. Works today, but is weak on worn or sideways text.
-    image compares the crop with reference photos of every copy (image_matcher.py). Build its
-          index first: python vision/image_matcher.py build <reference photos folder>
+    fusion (recommended) Barcode/ISBN -> CLIP visual embeddings (4 rotations) -> rotated OCR tie-breaker.
+    image  compares the crop with reference photos of every copy (image_matcher.py).
+    ocr    reads cover/spine text with EasyOCR (all 4 rotations) and ranks the catalogue.
     --matches FILE reads matches already made by another program,
           in the agreed format: {"copy_code": "BK001-A", "confidence": 0.93, "top3": [["BK001-A", 0.93], ...]}
 
 Examples (run from the repo root):
-    # see what would happen, without logging anything
     python vision/checkout_bridge.py --user LIB1A2B3C --dry-run crops/book_1.png crops/book_2.png
-
-    # log loans for every crop saved by live_book_detector.py (press S there)
-    python vision/checkout_bridge.py --user LIB1A2B3C C:/Users/me/AppData/Local/Temp/book-crops-abc123
-
-    # use matches produced by another matcher
+    python vision/checkout_bridge.py --user LIB1A2B3C --matcher fusion crops/
     python vision/checkout_bridge.py --user LIB1A2B3C --matches matches.json
 
 The borrower is identified by Library ID / username (--user) or by the token inside their QR card (--qr).
 """
 import argparse
 import json
+import re
 import shutil
 import sys
 import uuid
@@ -40,15 +35,31 @@ if str(BACKEND_DIR) not in sys.path:
 import database as db  # noqa: E402
 import loan_logic as loans  # noqa: E402
 
-IMAGE_TYPES = {".png", ".jpg", ".jpeg"}
+IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 # ---------- catalogue matching (pure functions, easy to test) ----------
 def load_catalogue(db_path=None):
-    """Copies that can be borrowed, with the text used to recognise them."""
-    return [{"copy_code": row["copy_code"],
-             "text": " ".join(str(row[col] or "") for col in ("title", "author", "isbn")).strip()}
-            for row in db.get_books(db_path) if row["copy_status"] == "available"]
+    """Copies that can be borrowed right now, with metadata and searchable text."""
+    entries = []
+    for row in db.get_books(db_path):
+        if row["copy_status"] != "available":
+            continue
+        code = row["copy_code"]
+        book_id = row["book_id"] if "book_id" in row.keys() else (code.split("-", 1)[0] if "-" in code else "")
+        title = row["title"] or ""
+        author = row["author"] or ""
+        isbn = row["isbn"] or ""
+        text = " ".join(str(v) for v in (title, author, isbn) if v).strip()
+        entries.append({
+            "copy_code": code,
+            "book_id": book_id,
+            "title": title,
+            "author": author,
+            "isbn": isbn,
+            "text": text,
+        })
+    return entries
 
 
 # if the best and second-best guesses are closer than this, the match is never treated as confident
@@ -56,10 +67,19 @@ AMBIGUOUS_GAP = 0.15
 
 
 def text_score(ocr_text, catalogue_text):
-    """0 to 1. Averages two fuzzy scores: token_set forgives extra words read off the cover,
-    token_sort penalises text that covers only part of the entry (for example the author's name alone)."""
-    from rapidfuzz import fuzz
-    return (fuzz.token_set_ratio(ocr_text, catalogue_text) + fuzz.token_sort_ratio(ocr_text, catalogue_text)) / 200
+    """0 to 1. Averages token_set (forgives extra cover words) and token_sort (coverage)."""
+    try:
+        from rapidfuzz import fuzz
+        return (fuzz.token_set_ratio(ocr_text, catalogue_text) + fuzz.token_sort_ratio(ocr_text, catalogue_text)) / 200
+    except ImportError:
+        from difflib import SequenceMatcher
+        ocr_tokens = sorted(set(re.findall(r"[a-z0-9]+", ocr_text.lower())))
+        cat_tokens = sorted(set(re.findall(r"[a-z0-9]+", catalogue_text.lower())))
+        if not ocr_tokens or not cat_tokens:
+            return 0.0
+        overlap = len(set(ocr_tokens) & set(cat_tokens)) / max(len(set(ocr_tokens)), len(set(cat_tokens)))
+        seq = SequenceMatcher(None, " ".join(ocr_tokens), " ".join(cat_tokens)).ratio()
+        return 0.5 * (overlap + seq)
 
 
 def rank_catalogue(ocr_text, catalogue):
@@ -80,27 +100,42 @@ def rank_catalogue(ocr_text, catalogue):
 
 
 class OcrMatcher:
-    """Reads text from a crop with EasyOCR (both spine rotations) and ranks the catalogue."""
+    """Reads text from a crop with EasyOCR across all 4 orientations (0/90/180/270) and ranks the catalogue."""
 
     def __init__(self, catalogue, gpu=False):
         import easyocr  # imported here so --matches mode works without EasyOCR installed
         self.reader = easyocr.Reader(["en"], gpu=gpu)
         self.catalogue = catalogue
 
-    def read_text(self, image_path):
+    def read_texts(self, image_path):
         import cv2
         image = cv2.imread(str(image_path))
         if image is None:
-            return ""
+            return []
+        rotations = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
         texts = []
-        # covers read upright; spines are sideways, so also try both 90 degree turns
-        for rotation in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        for rotation in rotations:
             view = image if rotation is None else cv2.rotate(image, rotation)
-            texts.append(" ".join(self.reader.readtext(view, detail=0)))
-        return max(texts, key=len)          # the rotation that read the most text
+            text = " ".join(self.reader.readtext(view, detail=0)).strip()
+            if text:
+                texts.append(text)
+        return texts
 
-    def __call__(self, image_path):
-        return rank_catalogue(self.read_text(image_path), self.catalogue)
+    def read_text(self, image_path):
+        texts = self.read_texts(image_path)
+        return max(texts, key=len) if texts else ""
+
+    def __call__(self, image_path, available=None):
+        entries = self.catalogue
+        if available is not None:
+            avail = {c.upper() for c in available}
+            entries = [e for e in entries if e["copy_code"].upper() in avail]
+        best_match = None
+        for text in self.read_texts(image_path):
+            candidate = rank_catalogue(text, entries)
+            if candidate and (best_match is None or candidate["confidence"] > best_match["confidence"]):
+                best_match = candidate
+        return best_match
 
 
 # ---------- borrower ----------
@@ -170,8 +205,8 @@ def main(argv=None):
     parser.add_argument("images", nargs="*", help="Crop images, or folders of crops")
     parser.add_argument("--matches", type=Path, help="JSON file of matches from another matcher, instead of OCR")
     parser.add_argument("--dry-run", action="store_true", help="Show the decisions without logging anything")
-    parser.add_argument("--matcher", choices=("ocr", "image"), default="ocr",
-                        help="ocr = read cover text; image = compare with reference photos")
+    parser.add_argument("--matcher", choices=("fusion", "image", "ocr"), default="ocr",
+                        help="fusion = Barcode + CLIP + OCR; image = CLIP only; ocr = EasyOCR only")
     parser.add_argument("--gpu", action="store_true", help="Let EasyOCR use the GPU")
     args = parser.parse_args(argv)
 
@@ -188,9 +223,17 @@ def main(argv=None):
         if not images:
             parser.error("Give at least one crop image or folder, or use --matches.")
         catalogue = load_catalogue()
-        if args.matcher == "image":
+        available = {entry["copy_code"] for entry in catalogue}
+        if args.matcher == "fusion":
+            from matcher import ClipEmbedder, EasyOcrReader, FusionMatcher
+            try:
+                ocr_fn = EasyOcrReader(gpu=args.gpu)
+            except ImportError:
+                ocr_fn = None
+            matcher = FusionMatcher(catalogue, embedder=ClipEmbedder(), available=available, ocr_fn=ocr_fn)
+        elif args.matcher == "image":
             from image_matcher import ClipEmbedder, ImageMatcher
-            matcher = ImageMatcher(ClipEmbedder(), available={entry["copy_code"] for entry in catalogue})
+            matcher = ImageMatcher(ClipEmbedder(), available=available)
         else:
             matcher = OcrMatcher(catalogue, gpu=args.gpu)
         items = [(image.name, matcher(image), image) for image in images]

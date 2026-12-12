@@ -1,12 +1,13 @@
 """Kiosk pipeline: one photo of the books -> each book found -> named -> loan or staff review.
 
     photo -> BookDetector (YOLO boxes, one crop per book)
-          -> matcher (image matcher if its index is built, else OCR)
+          -> matcher (FusionMatcher: Barcode/ISBN + CLIP + rotated OCR if indexed, else OCR)
           -> checkout_bridge.process (confident = loan; unsure = flagged for staff with the crop)
 
 Every heavy part is optional. With no YOLO weights the whole photo is treated as one book;
 with no matcher installed the kiosk says so and offers the manual copy list instead.
 """
+import inspect
 import shutil
 import sys
 import tempfile
@@ -58,15 +59,37 @@ def load_detector():
         return None, "ultralytics is not installed - each photo is treated as one book."
 
 
-def load_matcher():
-    """Returns (matcher or None, kind, message). Prefers the image matcher, then OCR."""
-    catalogue = bridge.load_catalogue()
-    available = {entry["copy_code"] for entry in catalogue}
+def load_matcher(db_path=None):
+    """Returns (matcher or None, kind, message).
+    Prefers FusionMatcher (Barcode + CLIP + optional OCR tie-breaker), then ImageMatcher, then OCR.
+    Note: live copy availability is refreshed on every checkout_photo() call so cached matchers never go stale.
+    """
+    catalogue = bridge.load_catalogue(db_path)
+    try:
+        import matcher as fusion
+        if fusion.DEFAULT_INDEX.is_file():
+            embedder = fusion.ClipEmbedder()
+            try:
+                ocr_fn = fusion.EasyOcrReader(gpu=False)
+                ocr_note = " + OCR tie-breaker"
+            except ImportError:
+                ocr_fn = None
+                ocr_note = ""
+            fm = fusion.FusionMatcher(
+                catalogue,
+                embedder=embedder,
+                index=fusion.DEFAULT_INDEX,
+                available=None,  # refreshed per checkout_photo() call
+                ocr_fn=ocr_fn,
+            )
+            return fm, "fusion", f"Fusion matcher (Barcode + CLIP{ocr_note}) with reference photos"
+    except ImportError:
+        pass
     try:
         import image_matcher
         if image_matcher.DEFAULT_INDEX.is_file():
-            matcher = image_matcher.ImageMatcher(image_matcher.ClipEmbedder(), available=available)
-            return matcher, "image", "Image matcher (CLIP) with reference photos"
+            im = image_matcher.ImageMatcher(image_matcher.ClipEmbedder(), available=None)
+            return im, "image", "Image matcher (CLIP) with reference photos"
     except ImportError:
         pass
     try:
@@ -75,18 +98,36 @@ def load_matcher():
         return None, None, "No matcher installed (open_clip or easyocr) - use the manual list."
 
 
+def _run_matcher(matcher, image_path, available):
+    """Call matcher with live `available` set if supported; gracefully fall back otherwise."""
+    try:
+        params = inspect.signature(matcher).parameters
+        if "available" in params:
+            return matcher(image_path, available=available)
+    except (TypeError, ValueError):
+        pass
+    # Support older ImageMatcher instances that store `.available` as an attribute
+    if hasattr(matcher, "available"):
+        matcher.available = available
+    return matcher(image_path)
+
+
 def checkout_photo(user_id, image, detector, matcher, db_path=None):
     """Find, name and check out every book in one photo. Returns a list of result dictionaries:
-    {"item", "status" ('borrowed', 'flagged', 'refused' or 'no_text'), "message", "match"}."""
+    {"item", "status" ('borrowed', 'flagged', 'refused', 'no_text', or 'no_books'), "message", "match"}."""
     crops = detector.detect(image) if detector else [image]
     if not crops:
         return [{"item": "photo", "status": "no_books", "message": "No books found. Move them closer and retake."}]
+
+    # Refresh available copies from the live database so @st.cache_resource never uses stale inventory
+    live_available = {entry["copy_code"] for entry in bridge.load_catalogue(db_path)}
+
     folder = Path(tempfile.mkdtemp(prefix="kiosk-"))
     items = []
     for number, crop in enumerate(crops, start=1):
         path = folder / f"book_{number}.png"
         crop.convert("RGB").save(path)
-        items.append((f"Book {number}", matcher(path), path))
+        items.append((f"Book {number}", _run_matcher(matcher, path, live_available), path))
     try:
         return bridge.process(user_id, items, db_path=db_path)   # flagged crops are copied to backend/crops
     finally:
