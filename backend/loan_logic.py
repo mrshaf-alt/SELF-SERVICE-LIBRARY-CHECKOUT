@@ -29,6 +29,12 @@ def borrow_book(user_id, copy_code, confirmed_by=None, today=None, db_path=None)
         if copy["status"] != "available":
             return False, "This book is already borrowed.", None
 
+        on_loan = connection.execute("SELECT COUNT(*) FROM loans WHERE user_id = ? AND return_date IS NULL",
+                                     (user_id,)).fetchone()[0]
+        limit = int(get_setting("max_loans", db_path))
+        if on_loan >= limit:
+            return False, f"You already have {on_loan} book(s) on loan, the most allowed. Return one first.", None
+
         due_date = today + timedelta(days=int(get_setting("loan_days", db_path)))
         connection.execute(
             "INSERT INTO loans (user_id, copy_id, loan_date, due_date, confirmed_by_staff) "

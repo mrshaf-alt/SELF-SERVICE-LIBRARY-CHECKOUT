@@ -70,13 +70,56 @@ def get_setting(key, db_path=None):
     return float(row["value"])
 
 
+# what staff may change, with safe limits (placeholders until the library confirms its rules)
+SETTINGS = {
+    "loan_days":       {"label": "Loan period (days)",              "whole": True,  "min": 1,   "max": 120},
+    "max_renewals":    {"label": "Renewals allowed per loan",       "whole": True,  "min": 0,   "max": 10},
+    "max_loans":       {"label": "Books one student may hold",      "whole": True,  "min": 1,   "max": 50},
+    "fine_per_day":    {"label": "Fine per day late (NGN)",         "whole": False, "min": 0,   "max": 100000},
+    "grace_days":      {"label": "Grace days before fines start",   "whole": True,  "min": 0,   "max": 30},
+    "max_fine":        {"label": "Maximum fine per book (NGN)",     "whole": False, "min": 0,   "max": 1000000},
+    "match_threshold": {"label": "Camera confidence to lend without staff (0.50 to 0.99)",
+                        "whole": False, "min": 0.5, "max": 0.99},
+}
+
+
+def check_setting(key, value):
+    """Return (clean value, None) or (None, error message)."""
+    rule = SETTINGS.get(key)
+    if rule is None:
+        return None, f"Unknown setting: {key}"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, f"{rule['label']}: enter a number."
+    if rule["whole"] and number != int(number):
+        return None, f"{rule['label']}: enter a whole number."
+    if not rule["min"] <= number <= rule["max"]:
+        return None, f"{rule['label']}: must be between {rule['min']:g} and {rule['max']:g}."
+    return (int(number) if rule["whole"] else round(number, 2)), None
+
+
 def set_setting(staff_id, key, value, db_path=None):
+    """Change one setting after checking it. Every change is written to the audit log with the old value."""
+    clean, error = check_setting(key, value)
+    if error:
+        return False, error
     connection = get_connection(db_path)
-    connection.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
-    write_audit(connection, staff_id, "change_setting", key, str(value))
+    old = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    connection.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(clean)))
+    write_audit(connection, staff_id, "change_setting", key, f"{old['value'] if old else '-'} -> {clean}")
     connection.commit()
     connection.close()
     return True, "Setting updated."
+
+
+def get_settings(db_path=None):
+    """All changeable settings as {key: number}."""
+    connection = get_connection(db_path)
+    rows = {row["key"]: row["value"] for row in connection.execute("SELECT key, value FROM settings")}
+    connection.close()
+    return {key: (int(float(rows[key])) if rule["whole"] else float(rows[key]))
+            for key, rule in SETTINGS.items() if key in rows}
 
 
 def write_audit(connection, staff_id, action, target="", details=""):
