@@ -13,9 +13,11 @@ from db_helper import (
     get_flagged_checkouts,
     get_pending_users,
     get_reminder_targets,
+    get_settings,
     get_staff_list,
     get_unpaid_fines,
     reissue_card,
+    save_settings,
     send_reminders,
     reject_flagged_checkout,
     update_user_approval,
@@ -57,9 +59,9 @@ def render_staff_dashboard(staff_user: dict):
     with m4:
         stat_card("Active Borrowed Books", str(len(active_borrows)), "green")
 
-    tab1, tab2, tab3, tab7, tab6, tab8, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab7, tab6, tab8, tab9, tab4, tab5 = st.tabs(
         ["User Approvals", "Low-Confidence Review", "Fine Waivers", "Reminders", "Library Cards",
-         "Staff Accounts", "All System Records", "Audit Log"]
+         "Staff Accounts", "Library Settings", "All System Records", "Audit Log"]
     )
 
     with tab1:
@@ -244,6 +246,30 @@ def render_staff_dashboard(staff_user: dict):
                     st.session_state.flash = message
                     st.rerun()
                 st.error(message)
+
+    with tab9:
+        st.subheader("Library Settings")
+        st.write("The library’s borrowing rules. Changes apply to new loans and returns from now on; "
+                 "loans already made keep their due dates.")
+        st.caption("The starting values are placeholders. Replace them with the library’s official rules.")
+        with st.form("settings_form"):
+            entered = {}
+            for key, label, value, whole, low, high in get_settings():
+                if whole:
+                    entered[key] = st.number_input(label, min_value=int(low), max_value=int(high),
+                                                   value=int(value), step=1, key=f"set_{key}")
+                else:
+                    step = 0.01 if high <= 1 else 50.0
+                    entered[key] = st.number_input(label, min_value=float(low), max_value=float(high),
+                                                   value=float(value), step=step, key=f"set_{key}")
+            if st.form_submit_button("Save settings"):
+                changed, problems = save_settings(staff_id, entered)
+                for problem in problems:
+                    st.error(problem)
+                if not problems:
+                    st.session_state.flash = (f"Saved {changed} change(s). Each is recorded in the audit log."
+                                              if changed else "Nothing changed.")
+                    st.rerun()
 
     with tab5:
         st.subheader("System Audit Log")

@@ -282,3 +282,25 @@ def create_staff_account(creator_id, username, password, full_name, email="", de
 def get_staff_list():
     return [dict(row) for row in db.get_staff_list()]
 
+
+# ---------- library settings ----------
+def get_settings():
+    """[(key, label, value, whole number?, min, max)] in the order staff see them."""
+    values = db.get_settings()
+    return [(key, rule["label"], values.get(key), rule["whole"], rule["min"], rule["max"])
+            for key, rule in db.SETTINGS.items()]
+
+
+def save_settings(staff_id, new_values):
+    """Save only the settings that changed. Returns (changed count, problems)."""
+    current, changed, problems = db.get_settings(), 0, []
+    for key, value in new_values.items():
+        if current.get(key) == value:
+            continue
+        ok, message = db.set_setting(staff_id, key, value)
+        if ok:
+            changed += 1
+        else:
+            problems.append(message)
+    return changed, problems
+
