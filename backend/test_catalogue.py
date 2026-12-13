@@ -72,5 +72,17 @@ assert copies["BK001-A"] == "on_loan" and copies["BK001-B"] == "available"
 summary = lc.load([r for r in edited if r["copy_code"] not in ("BK001-A", "BK030-A")], remove_missing=True)
 assert summary["removed"] == ["BK030-A"] and summary["kept"] == ["BK001-A"]
 
+# editions: stored, shown, updated, and checked across copies
+books = {row["copy_code"]: row for row in db.get_books()}
+assert books["BK004-A"]["edition"] == "Third Edition" and books["BK003-A"]["edition"] is None
+edited = [dict(r) for r in rows]
+edited[3]["edition"] = "Fourth Edition"
+assert lc.load(edited)["books_updated"] >= 1
+assert {r["copy_code"]: r for r in db.get_books()}["BK004-A"]["edition"] == "Fourth Edition"
+mixed = write("mixed.csv", "book_id,copy_code,title,edition\nBK1,BK1-A,One,First Edition\nBK1,BK1-B,One,Second Edition\n")
+assert any("edition differs" in e for e in lc.read_catalogue(mixed)[1])
+no_column = write("old.csv", "book_id,copy_code,title\nBK9,BK9-A,Old Sheet\n")
+assert not lc.read_catalogue(no_column)[1], "a sheet without the edition column still loads"
+
 __import__("shutil").rmtree(work)
 print("All catalogue checks passed")

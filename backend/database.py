@@ -31,17 +31,20 @@ def get_connection(db_path=None):
 
 # columns added after the first version of the users table
 NEW_USER_COLUMNS = ("email", "phone", "address")
+NEW_STAFF_COLUMNS = ("email", "department")
+NEW_BOOK_COLUMNS = ("edition",)
 
 
 def initialize_database(db_path=None):
     """Create all tables from schema.sql (safe to run more than once).
     An existing library.db made before email, phone and address were added gets those columns first."""
     connection = get_connection(db_path)
-    existing = [row["name"] for row in connection.execute("PRAGMA table_info(users)")]
-    if existing:
-        for column in NEW_USER_COLUMNS:
-            if column not in existing:
-                connection.execute(f"ALTER TABLE users ADD COLUMN {column} TEXT")
+    for table, columns in (("users", NEW_USER_COLUMNS), ("staff", NEW_STAFF_COLUMNS), ("books", NEW_BOOK_COLUMNS)):
+        existing = [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]
+        if existing:
+            for column in columns:
+                if column not in existing:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
     connection.executescript(SCHEMA_PATH.read_text())
     connection.commit()
     connection.close()
@@ -83,11 +86,15 @@ def write_audit(connection, staff_id, action, target="", details=""):
 
 
 # ---------- staff ----------
-def add_staff(username, password, full_name="", db_path=None):
+def add_staff(username, password, full_name="", db_path=None, email="", department=""):
     connection = get_connection(db_path)
     try:
-        connection.execute("INSERT INTO staff (username, password_hash, full_name) VALUES (?, ?, ?)",
-                           (username, hash_password(password), full_name))
+        taken = connection.execute("SELECT 1 FROM staff WHERE UPPER(username) = UPPER(?)", (username,)).fetchone()
+        if taken:
+            return False, "That staff username already exists."
+        connection.execute(
+            "INSERT INTO staff (username, password_hash, full_name, email, department) VALUES (?, ?, ?, ?, ?)",
+            (username, hash_password(password), full_name, email or None, department or None))
         connection.commit()
         return True, "Staff added."
     except sqlite3.IntegrityError:
@@ -96,14 +103,43 @@ def add_staff(username, password, full_name="", db_path=None):
         connection.close()
 
 
+def create_staff_account(creator_id, username, password, full_name, email="", department="", db_path=None):
+    """A signed-in staff member creates another staff account. Returns (success, message)."""
+    username, full_name, email = username.strip(), full_name.strip(), (email or "").strip().lower()
+    if not username or not full_name or not password:
+        return False, "Full name, staff username and password are required."
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,30}", username):
+        return False, "Staff username: 3 to 30 letters, digits, dots, dashes or underscores."
+    if len(password) < 8:
+        return False, "Staff passwords must be at least 8 characters."
+    if email and not EMAIL_PATTERN.match(email):
+        return False, "Enter a valid email address, e.g. name@example.com."
+    ok, message = add_staff(username, password, full_name, db_path, email, (department or "").strip())
+    if ok:
+        connection = get_connection(db_path)
+        write_audit(connection, creator_id, "staff_created", f"staff:{username}",
+                    f"{full_name}" + (f", {department.strip()}" if (department or "").strip() else ""))
+        connection.commit()
+        connection.close()
+        return True, f"Staff account {username} created. They can sign in now."
+    return False, message
+
+
+def get_staff_list(db_path=None):
+    connection = get_connection(db_path)
+    rows = connection.execute("SELECT id, username, full_name, email, department FROM staff ORDER BY username").fetchall()
+    connection.close()
+    return rows
+
+
 # ---------- catalogue ----------
-def add_book(book_id, title, author, isbn, shelf, copy_code, db_path=None):
+def add_book(book_id, title, author, isbn, shelf, copy_code, db_path=None, edition=""):
     """Add a book and its first physical copy (copy_code like BK001-A)."""
     connection = get_connection(db_path)
     try:
         cursor = connection.execute(
-            "INSERT INTO books (book_id, title, author, isbn, shelf) VALUES (?, ?, ?, ?, ?)",
-            (book_id, title, author, isbn, shelf))
+            "INSERT INTO books (book_id, title, author, edition, isbn, shelf) VALUES (?, ?, ?, ?, ?, ?)",
+            (book_id, title, author, edition or None, isbn, shelf))
         connection.execute("INSERT INTO copies (book_id, copy_code) VALUES (?, ?)",
                            (cursor.lastrowid, copy_code))
         connection.commit()

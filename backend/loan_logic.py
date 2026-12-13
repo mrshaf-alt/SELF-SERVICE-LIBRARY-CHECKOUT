@@ -250,3 +250,26 @@ def reject_flagged_checkout(staff_id, flag_id, reason, db_path=None):
         return True, "Flagged checkout rejected."
     finally:
         connection.close()
+
+
+def get_loans_for_reminders(overdue_only=False, today=None, db_path=None):
+    """Books still out, with the borrower's email, days overdue and the fine so far
+    (the fine is only recorded when the book comes back; this is what it would be today)."""
+    today = today or date.today()
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT loans.id AS loan_id, users.user_code, users.full_name, users.email, books.title, "
+        "copies.copy_code, loans.due_date FROM loans JOIN users ON users.id = loans.user_id "
+        "JOIN copies ON copies.id = loans.copy_id JOIN books ON books.id = copies.book_id "
+        "WHERE loans.return_date IS NULL ORDER BY loans.due_date, loans.id").fetchall()
+    connection.close()
+    grace, per_day, cap = (get_setting(name, db_path) for name in ("grace_days", "fine_per_day", "max_fine"))
+    result = []
+    for row in rows:
+        days = max(0, (today - date.fromisoformat(row["due_date"][:10])).days)
+        if overdue_only and days == 0:
+            continue
+        result.append({**dict(row), "days_overdue": days,
+                       "fine_so_far": calculate_fine(days, grace, per_day, cap)})
+    return result
+

@@ -1,6 +1,7 @@
 """Load the library catalogue (data/catalogue.csv) into the database.
 
-Columns: book_id, copy_code, title, author, isbn, shelf, status
+Columns: book_id, copy_code, title, author, edition, isbn, shelf, status
+    - edition is optional (blank if the book has none), e.g. Third Edition
     - one row per physical copy; a second copy of a book repeats its book_id with a new
       copy_code (BK001-A, BK001-B, ...)
     - status: Available, On loan or Lost (blank means Available)
@@ -78,13 +79,16 @@ def read_catalogue(path):
             if problem:
                 warnings.append(f"{label}: ISBN {row['isbn']} - {problem}")
             rows.append({"book_id": book_id, "copy_code": code, "title": row["title"],
-                         "author": row.get("author", ""), "isbn": re.sub(r"[\s-]", "", row.get("isbn", "")),
+                         "author": row.get("author", ""), "edition": row.get("edition", ""), "isbn": re.sub(r"[\s-]", "", row.get("isbn", "")),
                          "shelf": row.get("shelf", ""), "status": status or "available"})
     # the same book_id must have the same title on every copy
-    titles = {}
+    titles, editions = {}, {}
     for row in rows:
         if titles.setdefault(row["book_id"], row["title"]).lower() != row["title"].lower():
             errors.append(f"{row['copy_code']}: title differs from other copies of {row['book_id']}")
+        if editions.setdefault(row["book_id"], row["edition"]).lower() != row["edition"].lower():
+            errors.append(f"{row['copy_code']}: edition differs from other copies of {row['book_id']} "
+                          "(a different edition needs its own book_id)")
     return rows, errors, warnings
 
 
@@ -97,16 +101,18 @@ def load(rows, remove_missing=False, db_path=None):
             book = connection.execute("SELECT id FROM books WHERE book_id = ?", (row["book_id"],)).fetchone()
             if book is None:
                 book_pk = connection.execute(
-                    "INSERT INTO books (book_id, title, author, isbn, shelf) VALUES (?, ?, ?, ?, ?)",
-                    (row["book_id"], row["title"], row["author"], row["isbn"], row["shelf"])).lastrowid
+                    "INSERT INTO books (book_id, title, author, edition, isbn, shelf) VALUES (?, ?, ?, ?, ?, ?)",
+                    (row["book_id"], row["title"], row["author"], row["edition"] or None, row["isbn"],
+                     row["shelf"])).lastrowid
                 summary["books_added"] += 1
             else:
                 book_pk = book["id"]
+                edition = row["edition"] or None
                 changed = connection.execute(
-                    "UPDATE books SET title = ?, author = ?, isbn = ?, shelf = ? WHERE id = ? AND "
-                    "(title IS NOT ? OR author IS NOT ? OR isbn IS NOT ? OR shelf IS NOT ?)",
-                    (row["title"], row["author"], row["isbn"], row["shelf"], book_pk,
-                     row["title"], row["author"], row["isbn"], row["shelf"])).rowcount
+                    "UPDATE books SET title = ?, author = ?, edition = ?, isbn = ?, shelf = ? WHERE id = ? AND "
+                    "(title IS NOT ? OR author IS NOT ? OR edition IS NOT ? OR isbn IS NOT ? OR shelf IS NOT ?)",
+                    (row["title"], row["author"], edition, row["isbn"], row["shelf"], book_pk,
+                     row["title"], row["author"], edition, row["isbn"], row["shelf"])).rowcount
                 summary["books_updated"] += changed
             copy = connection.execute("SELECT id, status FROM copies WHERE copy_code = ?",
                                       (row["copy_code"],)).fetchone()
