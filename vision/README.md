@@ -88,3 +88,15 @@ streamlit run .\app\kiosk.py
 
 Put the detector weights in `weights/` (`book_detector_v3_best.pt`, or v2) and build the matcher index before a camera demo. The kiosk's "Kiosk setup" panel shows what it found. Tests: `python app/test_cards.py`.
 
+## Evaluation (for the report)
+
+Use test photos the detector was not trained on (Roboflow's test split works).
+
+```powershell
+python .\vision\evaluate.py template C:\path\to\test-photos          # makes answers.csv
+# open answers.csv and type the copy codes in each photo, e.g.  BK004-A BK010-A
+python .\vision\evaluate.py run C:\path\to\test-photos --answers answers.csv
+```
+
+It reports books found, top-1 and top-3 accuracy, how many books would be lent automatically, sent to staff, or **lent as the wrong book**, and lists every failure. Results go to `vision/evaluation/<date-time>/` (`summary.md` is the table for the report). Add `--matcher ocr` to compare OCR with the image matcher, and `--one-book-per-photo` to test matching alone on single-book photos. Nothing is borrowed during an evaluation. Tests: `python vision/test_evaluate.py`.
+
