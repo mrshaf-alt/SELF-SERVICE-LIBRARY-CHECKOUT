@@ -1,0 +1,114 @@
+{
+  "model": "book_detector_v6",
+  "base_model": "yolo11n.pt",
+  "optimizer": "AdamW",
+  "lr0": 0.0005,
+  "batch": 8,
+  "epochs": 60,
+  "best_epoch": 31,
+  "mosaic": 0.0,
+  "dataset_images": {
+    "train": 25,
+    "valid": 6,
+    "test": 6
+  },
+  "dataset_boxes": {
+    "train": 57,
+    "valid": 15,
+    "test": 15
+  },
+  "val": {
+    "precision": 0.709,
+    "recall": 0.8667,
+    "mAP50": 0.8908,
+    "mAP50_95": 0.6933,
+    "inference_ms": 6.47
+  },
+  "test": {
+    "precision": 0.7918,
+    "recall": 0.8667,
+    "mAP50": 0.9156,
+    "mAP50_95": 0.6532,
+    "inference_ms": 6.42
+  },
+  "test_conf_sweep": [
+    {
+      "conf_threshold": 0.15,
+      "gt_books_total": 15,
+      "pred_boxes_total": 17,
+      "per_image_preds": [
+        2,
+        2,
+        3,
+        3,
+        3,
+        4
+      ]
+    },
+    {
+      "conf_threshold": 0.2,
+      "gt_books_total": 15,
+      "pred_boxes_total": 17,
+      "per_image_preds": [
+        2,
+        2,
+        3,
+        3,
+        3,
+        4
+      ]
+    },
+    {
+      "conf_threshold": 0.25,
+      "gt_books_total": 15,
+      "pred_boxes_total": 16,
+      "per_image_preds": [
+        2,
+        2,
+        2,
+        3,
+        3,
+        4
+      ]
+    },
+    {
+      "conf_threshold": 0.3,
+      "gt_books_total": 15,
+      "pred_boxes_total": 15,
+      "per_image_preds": [
+        2,
+        2,
+        1,
+        3,
+        3,
+        4
+      ]
+    },
+    {
+      "conf_threshold": 0.4,
+      "gt_books_total": 15,
+      "pred_boxes_total": 15,
+      "per_image_preds": [
+        2,
+        2,
+        1,
+        3,
+        3,
+        4
+      ]
+    },
+    {
+      "conf_threshold": 0.5,
+      "gt_books_total": 15,
+      "pred_boxes_total": 14,
+      "per_image_preds": [
+        2,
+        2,
+        1,
+        3,
+        2,
+        4
+      ]
+    }
+  ]
+}

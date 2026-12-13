@@ -1,6 +1,10 @@
 ultralytics
 open_clip_torch
 torch
+torchvision
+pillow
+pillow-heif
+pyzbar
 rapidfuzz
 numpy
 easyocr
