@@ -61,30 +61,33 @@ if st.session_state.user is None:
         st.subheader("Get Your Student Library ID")
         st.write("Register below to get your Library ID. Staff will approve your ID before you borrow or return books.")
         st.caption("All fields are required.")
-        with st.form("register_form"):
-            full_name = st.text_input("Full Name")
-            username = st.text_input("Choose a Username")
-            email = st.text_input("Email Address", placeholder="name@example.com")
-            phone = st.text_input("Phone Number", placeholder="08012345678")
-            address = st.text_area("Home Address", placeholder="House number, street, area, city")
-            new_password = st.text_input("Create Password", type="password")
+        full_name = st.text_input("Full Name", key="reg_name")
+        username = st.text_input("Choose a Username", key="reg_username")
+        email = st.text_input("Email Address", placeholder="name@example.com", key="reg_email")
+        phone = st.text_input("Phone Number", placeholder="08012345678", key="reg_phone")
+        address = st.text_area("Home Address", placeholder="House number, street, area, city", key="reg_address")
+        new_password = st.text_input("Create Password", type="password", key="reg_password")
 
-            st.markdown("**Passport Photograph**")
-            st.caption("Face the camera on a plain background. Use either tab.")
-            snap_tab, upload_tab = st.tabs(["📷 Take a photo now", "📁 Upload a passport photo"])
-            with snap_tab:
-                snapshot = st.camera_input("Take your passport photo")
-            with upload_tab:
-                uploaded = st.file_uploader("Upload a passport photo (JPG or PNG, max 5 MB)",
-                                            type=["jpg", "jpeg", "png"])
-            reg_submitted = st.form_submit_button("Register & Generate My ID")
+        st.markdown("**Passport Photograph**")
+        st.caption("Upload a passport photo, or switch the camera on and take one. "
+                   "Face the camera on a plain background.")
+        uploaded = st.file_uploader("Upload a passport photo (JPG or PNG, max 5 MB)",
+                                    type=["jpg", "jpeg", "png"], key="reg_upload")
+        # the camera stays off until the student asks for it (privacy, and no surprise permission prompt)
+        st.session_state.setdefault("reg_camera_on", False)
+        camera_label = "🔴 Turn camera off" if st.session_state.reg_camera_on else "📷 Activate camera"
+        if st.button(camera_label, key="reg_camera_toggle"):
+            st.session_state.reg_camera_on = not st.session_state.reg_camera_on
+            st.rerun()
+        snapshot = st.camera_input("Take your passport photo", key="reg_camera") if st.session_state.reg_camera_on else None
 
-        if reg_submitted:
+        if st.button("Register & Generate My ID", type="primary", key="reg_submit"):
             photo = snapshot or uploaded          # a camera snapshot is used if both are given
             photo_bytes = photo.getvalue() if photo is not None else None
             ok, message, user_code = register_new_user(full_name, username, new_password, email, phone,
                                                        address, photo_bytes)
             if ok:
+                st.session_state.reg_camera_on = False
                 st.success(f"Registration successful! Your Library ID is: **{user_code}**")
                 st.info("Log in with your username or this ID. You can borrow once staff approve your registration.")
             else:
