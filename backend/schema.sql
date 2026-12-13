@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS staff (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
-    full_name     TEXT
+    full_name     TEXT,
+    email         TEXT,
+    department    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS books (
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS books (
     isbn    TEXT,
     title   TEXT NOT NULL,
     author  TEXT,
+    edition TEXT,                                -- e.g. Third Edition (blank if none)
     shelf   TEXT
 );
 
@@ -110,4 +113,5 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('grace_days', '1'),
     ('max_fine', '2000'),
     ('max_renewals', '2'),
+    ('max_loans', '5'),                          -- books one student may hold at once
     ('match_threshold', '0.80');                 -- vision confidence needed to log a loan without review

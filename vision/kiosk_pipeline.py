@@ -21,7 +21,7 @@ if str(VISION_DIR) not in sys.path:
 import checkout_bridge as bridge  # noqa: E402  (also puts backend/ on the path)
 
 WEIGHTS_DIR = REPO_ROOT / "weights"
-WEIGHT_FILES = ("book_detector_v3_best.pt", "book_detector_v2_best.pt")
+WEIGHT_FILES = ("book_detector_v6_best.pt", "book_detector_v5_best.pt", "book_detector_v4_best.pt", "book_detector_v3_best.pt", "book_detector_v2_best.pt")
 
 
 def find_weights():

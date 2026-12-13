@@ -6,15 +6,21 @@ Flow for each cropped book photo:
     not sure                                               ->  row in flagged_checkouts for staff
 
 Matchers (--matcher):
-    fusion (recommended) Barcode/ISBN -> CLIP visual embeddings (4 rotations) -> rotated OCR tie-breaker.
-    image  compares the crop with reference photos of every copy (image_matcher.py).
-    ocr    reads cover/spine text with EasyOCR (all 4 rotations) and ranks the catalogue.
+    ocr   (default) reads the cover/spine text with EasyOCR and compares it with the catalogue
+          in the backend database. Works today, but is weak on worn or sideways text.
+    image compares the crop with reference photos of every copy (image_matcher.py). Build its
+          index first: python vision/image_matcher.py build <reference photos folder>
     --matches FILE reads matches already made by another program,
           in the agreed format: {"copy_code": "BK001-A", "confidence": 0.93, "top3": [["BK001-A", 0.93], ...]}
 
 Examples (run from the repo root):
+    # see what would happen, without logging anything
     python vision/checkout_bridge.py --user LIB1A2B3C --dry-run crops/book_1.png crops/book_2.png
-    python vision/checkout_bridge.py --user LIB1A2B3C --matcher fusion crops/
+
+    # log loans for every crop saved by live_book_detector.py (press S there)
+    python vision/checkout_bridge.py --user LIB1A2B3C C:/Users/me/AppData/Local/Temp/book-crops-abc123
+
+    # use matches produced by another matcher
     python vision/checkout_bridge.py --user LIB1A2B3C --matches matches.json
 
 The borrower is identified by Library ID / username (--user) or by the token inside their QR card (--qr).
@@ -40,24 +46,23 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 
 # ---------- catalogue matching (pure functions, easy to test) ----------
 def load_catalogue(db_path=None):
-    """Copies that can be borrowed right now, with metadata and searchable text."""
+    """Copies that can be borrowed, with the text used to recognise them: title, author and edition
+    (exactly as printed, e.g. "Third Edition", so covers that show it tell editions apart). The ISBN is
+    kept apart: covers rarely show it, so it is used only as an exact match (see rank_catalogue)."""
     entries = []
     for row in db.get_books(db_path):
         if row["copy_status"] != "available":
             continue
         code = row["copy_code"]
         book_id = row["book_id"] if "book_id" in row.keys() else (code.split("-", 1)[0] if "-" in code else "")
-        title = row["title"] or ""
-        author = row["author"] or ""
-        isbn = row["isbn"] or ""
-        text = " ".join(str(v) for v in (title, author, isbn) if v).strip()
         entries.append({
             "copy_code": code,
             "book_id": book_id,
-            "title": title,
-            "author": author,
-            "isbn": isbn,
-            "text": text,
+            "title": row["title"] or "",
+            "author": row["author"] or "",
+            "edition": row["edition"] or "",
+            "isbn": re.sub(r"[^0-9X]", "", (row["isbn"] or "").upper()),
+            "text": " ".join(str(row[col] or "") for col in ("title", "author", "edition")).strip(),
         })
     return entries
 
@@ -67,35 +72,53 @@ AMBIGUOUS_GAP = 0.15
 
 
 def text_score(ocr_text, catalogue_text):
-    """0 to 1. Averages token_set (forgives extra cover words) and token_sort (coverage)."""
-    try:
-        from rapidfuzz import fuzz
-        return (fuzz.token_set_ratio(ocr_text, catalogue_text) + fuzz.token_sort_ratio(ocr_text, catalogue_text)) / 200
-    except ImportError:
-        from difflib import SequenceMatcher
-        ocr_tokens = sorted(set(re.findall(r"[a-z0-9]+", ocr_text.lower())))
-        cat_tokens = sorted(set(re.findall(r"[a-z0-9]+", catalogue_text.lower())))
-        if not ocr_tokens or not cat_tokens:
-            return 0.0
-        overlap = len(set(ocr_tokens) & set(cat_tokens)) / max(len(set(ocr_tokens)), len(set(cat_tokens)))
-        seq = SequenceMatcher(None, " ".join(ocr_tokens), " ".join(cat_tokens)).ratio()
-        return 0.5 * (overlap + seq)
+    """0 to 1. Averages two fuzzy scores: token_set forgives extra words read off the cover,
+    token_sort penalises text that covers only part of the entry (for example the author's name alone)."""
+    from rapidfuzz import fuzz
+    return (fuzz.token_set_ratio(ocr_text, catalogue_text) + fuzz.token_sort_ratio(ocr_text, catalogue_text)) / 200
+
+
+ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
+            "eighth": 8, "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12}
+
+
+def edition_numbers(text):
+    """Edition numbers mentioned in text, whatever the style: 'Third Edition', '3rd Edition', '3rd ed.'
+    all give {3}. Returns an empty set if no edition is mentioned."""
+    text = (text or "").lower()
+    if not re.search(r"\bed(ition|n|\.|\b)", text):
+        return set()
+    numbers = {ORDINALS[word] for word in re.findall(r"[a-z]+", text) if word in ORDINALS}
+    numbers |= {int(n) for n in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)\b", text)}
+    return numbers
 
 
 def rank_catalogue(ocr_text, catalogue):
     """Compare OCR text with every catalogue entry. Returns a match in the agreed format:
     {"copy_code", "confidence" (0 to 1), "top3": [[copy_code, score], ...]}, or None if no text.
     When the top two guesses are within AMBIGUOUS_GAP of each other (look-alike books, such as two
-    by the same author), confidence is capped below any sensible threshold so staff decide."""
+    by the same author), confidence is capped below any sensible threshold so staff decide, unless
+    the edition read from the cover matches the top guess and not the runner-up."""
     text = (ocr_text or "").lower().strip()
     if not text or not catalogue:
         return None
+    # an ISBN read off the book that belongs to exactly one copy on the shelf is proof enough
+    digits = re.sub(r"(?<=\d)[\s-](?=\d)", "", text.upper())
+    read_isbns = set(re.findall(r"\b97[89]\d{10}\b|\b\d{9}[\dX]\b", digits))
+    by_isbn = [entry["copy_code"] for entry in catalogue if entry.get("isbn") and entry["isbn"] in read_isbns]
+    if len(by_isbn) == 1:
+        return {"copy_code": by_isbn[0], "confidence": 1.0, "top3": [[by_isbn[0], 1.0]], "isbn_match": True}
+    editions = {entry["copy_code"]: entry.get("edition", "") for entry in catalogue}
     scored = sorted(((text_score(text, entry["text"].lower()), entry["copy_code"]) for entry in catalogue),
                     reverse=True)
     top3 = [[code, round(score, 3)] for score, code in scored[:3]]
     confidence = top3[0][1]
     if len(top3) > 1 and confidence - top3[1][1] < AMBIGUOUS_GAP:
-        confidence = min(confidence, 0.5)
+        read = edition_numbers(text)
+        best, runner_up = edition_numbers(editions[top3[0][0]]), edition_numbers(editions[top3[1][0]])
+        decided_by_edition = bool(read & best) and not (read & runner_up)
+        if not decided_by_edition:
+            confidence = min(confidence, 0.5)
     return {"copy_code": top3[0][0], "confidence": round(confidence, 3), "top3": top3}
 
 

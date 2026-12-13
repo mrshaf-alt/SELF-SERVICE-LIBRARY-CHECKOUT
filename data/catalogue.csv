@@ -1,31 +1,31 @@
-book_id,copy_code,title,author,isbn,shelf,status
-BK001,BK001-A,Restructuring for Corporate success,Nikolai Rogovsky,9789221154303,Shelf 1,Available
-BK002,BK002-A,"Educational Documentation,Research and Decision-making",Wanda Rokicka,9789231035579,Shelf 1,Available
-BK003,BK003-A,Dictionary for Library and Information science,Joan M. Reitz,9781591580751,Shelf 1,Available
-BK004,BK004-A,Public Relations Strategy,Sandra Oliver,9780749456405,Shelf 1,Available
-BK005,BK005-A,Ethnicity and Political Development in Nigeria,Joseph Ike Ogbanje,9789785043488,Shelf 2,Available
-BK006,BK006-A,The Politics of Quality In The Public Sector,Ian Kirkpatrick and Miguel Martinez Lucio,9780415106665,Shelf 2,Available
-BK007,BK007-A,Innovation & Best Practices In Public Sector Reforms,Tunji Olaopa,9789788135289,Shelf 2,Available
-BK008,BK008-A,Development Administration In Africa,"Ugoo E. Abba, Rosemary Anazodo",9789763122576,Shelf 2,Available
-BK009,BK009-A,"Education projects: elaboration, financing and management",Andre Magnen,9789280311464,Shelf 2,Available
-BK010,BK010-A,Childhood and Child Labour,Jane Humphries,9780521248969,Shelf 2,Available
-BK011,BK011-A,Exploring Creativity,Brian Moeran and BO T. Christensen,9781107033436,Shelf 2,Available
-BK012,BK012-A,Public Relations the profession and the practice,Dan Lattimo et al.,9780073511863,Shelf 2,Available
-BK013,BK013-A,Textbooks and Quality Learning For All,Cecilia Braslavsky,9789231040276,Shelf 2,Available
-BK014,BK014-A,Encyclopaedia of Public Administration,J.K Chopra,9788171697908,Shelf 2,Available
-BK015,BK015-A,Reforming The Unreformable,Ngozi Okonjo-Iweala,9780262018142,Shelf 2,Available
-BK016,BK016-A,97 Things Every Programmer Should Know,Kevlin Henney,9780596809485,Shelf 2,Available
-BK017,BK017-A,Environmental Ethics and International Policy,Henk A. M. J. ten Have,9789231040399,Shelf 2,Available
-BK018,BK018-A,A Manager's Guide To Self Development,"Mike Pedler, John Burgoyne, Tom Boydell",9780077114701,Shelf 3,Available
-BK019,BK019-A,The Value of Arts for Business,Giovanni Schiuma,9780521769518,Shelf 3,Available
-BK020,BK020-A,Logistics & Retail Management,John Fernie & Leigh Sparks,9780749454074,Shelf 3,Available
-BK021,BK021-A,Strategic Management in Nigeria,"Esosa Bob Osaze, Ph.D",9789781400254,Shelf 3,Available
-BK022,BK022-A,Training for Total Quality Management,"David Jeffries, Bill Evans and Peter Reynolds",9780749420666,Shelf 3,Available
-BK023,BK023-A,Bank Management & Financial Services,"Peter S. Rose, Sylvia C. Hudgins",9780071259675,Shelf 3,Available
-BK024,BK024-A,Encyclopaedia of Agriculture,A.M. Bagulia,9788126124831,Shelf 3,Available
-BK025,BK025-A,Human Resource Management at Work,Mick Marchington and Adrian Wilkinson,9781843980629,Shelf 3,Available
-BK026,BK026-A,Tamed by Her Love,Maryam Abdu Usman,9789785265576,Shelf 4,Available
-BK027,BK027-A,Gwaidayara,Bukar Usman,9789783741638,Shelf 4,Available
-BK028,BK028-A,Dan Agwai Da Kura,Bukar Usman,9789783741614,Shelf 4,Available
-BK029,BK029-A,Save The Girl Child,Dr. Chioma Seraphine Nwosu,9789785773712,Shelf 4,Available
-BK030,BK030-A,A Quiet Revolutionary,Ibrahim Buhari,9789789180462,Shelf 4,Available
+book_id,copy_code,title,author,edition,isbn,shelf,status
+BK001,BK001-A,Restructuring for Corporate success,Nikolai Rogovsky,,9789221154303,Shelf 1,Available
+BK002,BK002-A,"Educational Documentation,Research and Decision-making",Wanda Rokicka,,9789231035579,Shelf 1,Available
+BK003,BK003-A,Dictionary for Library and Information science,Joan M. Reitz,,9781591580751,Shelf 1,Available
+BK004,BK004-A,Public Relations Strategy,Sandra Oliver,Third Edition,9780749456405,Shelf 1,Available
+BK005,BK005-A,Ethnicity and Political Development in Nigeria,Joseph Ike Ogbanje,,9789785043488,Shelf 2,Available
+BK006,BK006-A,The Politics of Quality In The Public Sector,Ian Kirkpatrick and Miguel Martinez Lucio,,9780415106665,Shelf 2,Available
+BK007,BK007-A,Innovation & Best Practices In Public Sector Reforms,Tunji Olaopa,,9789788135289,Shelf 2,Available
+BK008,BK008-A,Development Administration In Africa,"Ugoo E. Abba, Rosemary Anazodo",,9789763122576,Shelf 2,Available
+BK009,BK009-A,"Education projects: elaboration, financing and management",Andre Magnen,,9789280311464,Shelf 2,Available
+BK010,BK010-A,Childhood and Child Labour,Jane Humphries,,9780521248969,Shelf 2,Available
+BK011,BK011-A,Exploring Creativity,Brian Moeran and BO T. Christensen,,9781107033436,Shelf 2,Available
+BK012,BK012-A,Public Relations the profession and the practice,Dan Lattimo et al.,Second Edition,9780073511863,Shelf 2,Available
+BK013,BK013-A,Textbooks and Quality Learning For All,Cecilia Braslavsky,,9789231040276,Shelf 2,Available
+BK014,BK014-A,Encyclopaedia of Public Administration,J.K Chopra,,9788171697908,Shelf 2,Available
+BK015,BK015-A,Reforming The Unreformable,Ngozi Okonjo-Iweala,,9780262018142,Shelf 2,Available
+BK016,BK016-A,97 Things Every Programmer Should Know,Kevlin Henney,,9780596809485,Shelf 2,Available
+BK017,BK017-A,Environmental Ethics and International Policy,Henk A. M. J. ten Have,,9789231040399,Shelf 2,Available
+BK018,BK018-A,A Manager's Guide To Self Development,"Mike Pedler, John Burgoyne, Tom Boydell",Fifth Edition,9780077114701,Shelf 3,Available
+BK019,BK019-A,The Value of Arts for Business,Giovanni Schiuma,,9780521769518,Shelf 3,Available
+BK020,BK020-A,Logistics & Retail Management,John Fernie & Leigh Sparks,3rd Edition,9780749454074,Shelf 3,Available
+BK021,BK021-A,Strategic Management in Nigeria,"Esosa Bob Osaze, Ph.D",3rd Edition,9789781400254,Shelf 3,Available
+BK022,BK022-A,Training for Total Quality Management,"David Jeffries, Bill Evans and Peter Reynolds",Second Edition,9780749420666,Shelf 3,Available
+BK023,BK023-A,Bank Management & Financial Services,"Peter S. Rose, Sylvia C. Hudgins",Seventh Edition,9780071259675,Shelf 3,Available
+BK024,BK024-A,Encyclopaedia of Agriculture,A.M. Bagulia,1-7th Edition,9788126124831,Shelf 3,Available
+BK025,BK025-A,Human Resource Management at Work,Mick Marchington and Adrian Wilkinson,Third Edition,9781843980629,Shelf 3,Available
+BK026,BK026-A,Tamed by Her Love,Maryam Abdu Usman,,9789785265576,Shelf 4,Available
+BK027,BK027-A,Gwaidayara,Bukar Usman,,9789783741638,Shelf 4,Available
+BK028,BK028-A,Dan Agwai Da Kura,Bukar Usman,,9789783741614,Shelf 4,Available
+BK029,BK029-A,Save The Girl Child,Dr. Chioma Seraphine Nwosu,,9789785773712,Shelf 4,Available
+BK030,BK030-A,A Quiet Revolutionary,Ibrahim Buhari,,9789789180462,Shelf 4,Available

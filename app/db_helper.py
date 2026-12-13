@@ -16,6 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import database as db  # noqa: E402  (backend/database.py)
+import email_helper  # noqa: E402  (app/email_helper.py)
 import library_card  # noqa: E402  (app/library_card.py)
 import load_catalogue  # noqa: E402  (backend/load_catalogue.py)
 import loan_logic as loans  # noqa: E402  (backend/loan_logic.py)
@@ -114,7 +115,8 @@ def register_new_user(full_name, username, password, email, phone, address, phot
 # ---------- users: books and fines ----------
 def get_available_copies():
     """Copies on the shelf, as {copy_code: "BK001-A - Title (Shelf 1)"}."""
-    return {row["copy_code"]: f"{row['copy_code']} - {row['title']} ({row['shelf']})"
+    return {row["copy_code"]: f"{row['copy_code']} - {row['title']}"
+                              + (f", {row['edition']}" if row["edition"] else "") + f" ({row['shelf']})"
             for row in db.get_books() if row["copy_status"] == "available"}
 
 
@@ -236,4 +238,69 @@ def get_approved_users():
 def reissue_card(staff_id, user_id):
     ok, message, _ = db.reissue_qr_token(staff_id, user_id)
     return ok, message
+
+
+# ---------- email reminders ----------
+def email_configured():
+    return email_helper.is_email_configured()
+
+
+def get_reminder_targets(overdue_only=True):
+    return [{"loan_id": r["loan_id"], "user_code": r["user_code"], "student": r["full_name"],
+             "email": r["email"] or "", "book_title": r["title"], "copy_code": r["copy_code"],
+             "due_date": r["due_date"], "days_overdue": r["days_overdue"], "fine_so_far_ngn": r["fine_so_far"]}
+            for r in loans.get_loans_for_reminders(overdue_only=overdue_only)]
+
+
+def send_reminders(staff_id, targets):
+    """Email each borrower in targets. Returns (sent, problems). Every run is written to the audit log."""
+    sent, problems = 0, []
+    for row in targets:
+        if not row["email"]:
+            problems.append(f"{row['user_code']}: no email address on file")
+            continue
+        subject, body = email_helper.build_loan_reminder_message(
+            row["student"], row["book_title"], row["copy_code"], str(row["due_date"])[:10],
+            int(row["days_overdue"]), float(row["fine_so_far_ngn"]))
+        ok, info = email_helper.send_email(row["email"], subject, body)
+        if ok:
+            sent += 1
+        else:
+            problems.append(info)
+    connection = db.get_connection()
+    db.write_audit(connection, staff_id, "send_reminders", f"loans:{len(targets)}", f"sent {sent} of {len(targets)}")
+    connection.commit()
+    connection.close()
+    return sent, problems
+
+
+# ---------- staff accounts ----------
+def create_staff_account(creator_id, username, password, full_name, email="", department=""):
+    return db.create_staff_account(creator_id, username, password, full_name, email, department)
+
+
+def get_staff_list():
+    return [dict(row) for row in db.get_staff_list()]
+
+
+# ---------- library settings ----------
+def get_settings():
+    """[(key, label, value, whole number?, min, max)] in the order staff see them."""
+    values = db.get_settings()
+    return [(key, rule["label"], values.get(key), rule["whole"], rule["min"], rule["max"])
+            for key, rule in db.SETTINGS.items()]
+
+
+def save_settings(staff_id, new_values):
+    """Save only the settings that changed. Returns (changed count, problems)."""
+    current, changed, problems = db.get_settings(), 0, []
+    for key, value in new_values.items():
+        if current.get(key) == value:
+            continue
+        ok, message = db.set_setting(staff_id, key, value)
+        if ok:
+            changed += 1
+        else:
+            problems.append(message)
+    return changed, problems
 

@@ -158,6 +158,25 @@ assert ok and loans.get_flagged_checkouts() == []
 actions = [row["action"] for row in db.get_audit_log()]
 assert "confirm_match" in actions and "reject_match" in actions and "waive_fine" in actions
 
+# ---------- settings: checked, audited, and the book limit ----------
+for key, bad in (("loan_days", 0), ("loan_days", 2.5), ("fine_per_day", -5), ("match_threshold", 1.2),
+                 ("max_loans", "abc"), ("no_such_setting", 3)):
+    assert not db.set_setting(STAFF, key, bad)[0], (key, bad)
+assert db.set_setting(STAFF, "loan_days", 21)[0] and db.get_settings()["loan_days"] == 21
+assert any(r["action"] == "change_setting" and r["details"] == "14 -> 21" for r in db.get_audit_log()), \
+    "the audit log keeps the old and new value"
+db.set_setting(STAFF, "loan_days", 14)
+
+db.add_book("BK090", "Limit One", "", "", "9", "BK090-A")
+db.add_book("BK091", "Limit Two", "", "", "9", "BK091-A")
+held = len([l for l in loans.get_user_loans(uid) if not l["return_date"]])
+db.set_setting(STAFF, "max_loans", held + 1)
+assert loans.borrow_book(uid, "BK090-A", today=start)[0], "one more is allowed"
+ok, message, _ = loans.borrow_book(uid, "BK091-A", today=start)
+assert not ok and "most allowed" in message, message
+loans.return_book("BK090-A", today=start)
+assert loans.borrow_book(uid, "BK091-A", today=start)[0], "after a return, borrowing works again"
+
 os.remove(tmp.name)
 shutil.rmtree(photo_dir)
 print("All checks passed")

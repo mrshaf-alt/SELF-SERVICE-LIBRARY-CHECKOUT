@@ -1,2 +1,86 @@
 # SELF-SERVICE-LIBRARY-CHECKOUT
 GROUP 5 SELF-SERVICE LIBRARY CHECKOUT: ID CARD AND BOOK RECOGNITION AUTOMATIC LOAN AND FINES
+
+Students register with a passport photo, get a QR library card, and borrow books at a kiosk that recognises the books with a camera. Loans, renewals and fines follow the library's settings. Staff approve students, confirm books the camera is unsure about, waive fines, send reminders and print cards.
+
+## What is where
+
+| Folder | Contents |
+|---|---|
+| `app/` | Streamlit app for students and staff (`main_app.py`), the checkout kiosk (`kiosk.py`), library cards, email reminders |
+| `backend/` | Database, loan and fine rules, catalogue loader, tests |
+| `vision/` | Book detection (YOLO), OCR and image matching, the checkout bridge, Colab training notebook |
+| `data/` | `catalogue.csv` (the library's books) and links to the team's Drive folders |
+| `weights/` | Trained book detector (`book_detector_v2_best.pt`) |
+
+## Set up (Windows, once)
+
+Install Python 3.11 or newer, then in a terminal opened in the repo folder:
+
+```powershell
+pip install -r app/requirements.txt
+```
+
+For the camera and book recognition as well:
+
+```powershell
+pip install -r vision/requirements-vision.txt
+```
+
+## Run
+
+```powershell
+streamlit run app/main_app.py     # students and staff
+streamlit run app/kiosk.py        # the self-service checkout kiosk
+```
+
+The first run creates `backend/library.db`, loads the catalogue and adds demo accounts: staff `STAFF01` / `staff123`, student `STU001` / `user123`. These are demo data only: change the staff password and remove the demo students before real use.
+
+## Email reminders
+
+Staff can email students whose books are overdue (staff page, **Reminders** tab). The email account's settings live on the computer that runs the app, never in the code, so the password is never uploaded.
+
+1. Sign in to the library's Gmail account and go to https://myaccount.google.com. Search for **App passwords** (2-Step Verification must be on).
+2. Give the app a name such as `Library App`. Google shows a 16-letter password: copy it.
+3. In the terminal you will run the app from, paste these lines, putting in the real Gmail address and the app password:
+
+```powershell
+$env:SMTP_HOST="smtp.gmail.com"
+$env:SMTP_PORT="465"
+$env:SMTP_SENDER="library.account@gmail.com"
+$env:SMTP_APP_PASSWORD="abcdefghijklmnop"
+```
+
+4. Run `streamlit run app/main_app.py` from that same terminal.
+
+These settings last until the terminal is closed. To keep them, use `setx SMTP_APP_PASSWORD "..."` (and the same for the other three) and open a new terminal. Never put the app password in a file in this repo, a screenshot or the group chat; if it leaks, delete it at myaccount.google.com and make a new one.
+
+## Update the catalogue
+
+Edit the library sheet, download it as CSV, save it over `data/catalogue.csv`, then:
+
+```powershell
+python backend/load_catalogue.py --dry-run    # check the file
+python backend/load_catalogue.py              # load it
+```
+
+## Book recognition
+
+See `vision/README.md`: live detection, the image matcher (needs a front and spine photo of each book, named like `BK001-A_front.jpg`) and training the detector in Colab (`vision/train_yolo_colab.ipynb`).
+
+## Tests
+
+```powershell
+python backend/test_loan.py
+python backend/test_catalogue.py
+python app/test_cards.py
+python app/test_reminders.py
+python vision/test_bridge.py
+python vision/test_matcher.py
+```
+
+Each prints a line ending in "passed".
+
+## Personal data
+
+Passport photos (`backend/photos/`), the database (`*.db`) and camera crops (`backend/crops/`) stay on the library computer and are listed in `.gitignore`. Never upload them, or real students' details, to GitHub.

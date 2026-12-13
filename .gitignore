@@ -222,15 +222,22 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 backend/library.db
-/weights/
 
 
-# local databases and model weights (keep weights in Drive)
+# local databases
 *.db
-weights/
+# model weights: only the trained book detectors are kept in the repo (about 5 MB each)
+/weights/*
+!/weights/book_detector_v*_best.pt
+# photos taken by older versions of the app (personal data: never upload)
+app/uploads/
+# one person's editor settings
+.vscode/
 # passport photos are personal data: never upload them
 backend/photos/
 # camera crops of uncertain matches (kept for staff review)
 backend/crops/
 # image matcher index: rebuild it from the reference photos with image_matcher.py build
 vision/matcher_index.npz
+# evaluation crops (summary.md and the CSV files can be committed for the report)
+vision/evaluation/*/crops/

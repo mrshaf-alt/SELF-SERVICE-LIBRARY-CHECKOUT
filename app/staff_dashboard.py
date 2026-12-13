@@ -2,6 +2,8 @@ import pandas as pd
 import streamlit as st
 from db_helper import (
     confirm_flagged_checkout,
+    create_staff_account,
+    email_configured,
     get_all_fines,
     get_all_loans,
     get_all_users,
@@ -10,8 +12,13 @@ from db_helper import (
     get_card_png,
     get_flagged_checkouts,
     get_pending_users,
+    get_reminder_targets,
+    get_settings,
+    get_staff_list,
     get_unpaid_fines,
     reissue_card,
+    save_settings,
+    send_reminders,
     reject_flagged_checkout,
     update_user_approval,
     waive_fine,
@@ -52,9 +59,9 @@ def render_staff_dashboard(staff_user: dict):
     with m4:
         stat_card("Active Borrowed Books", str(len(active_borrows)), "green")
 
-    tab1, tab2, tab3, tab6, tab4, tab5 = st.tabs(
-        ["User Approvals", "Low-Confidence Review", "Fine Waivers", "Library Cards", "All System Records",
-         "Audit Log"]
+    tab1, tab2, tab3, tab7, tab6, tab8, tab9, tab4, tab5 = st.tabs(
+        ["User Approvals", "Low-Confidence Review", "Fine Waivers", "Reminders", "Library Cards",
+         "Staff Accounts", "Library Settings", "All System Records", "Audit Log"]
     )
 
     with tab1:
@@ -197,6 +204,72 @@ def render_staff_dashboard(staff_user: dict):
                 sure = st.checkbox("Yes, cancel the old card", key=f"sure_{chosen}")
                 if st.button("Issue new card", key=f"reissue_{chosen}", disabled=not sure):
                     _act(reissue_card(staff_id, chosen))
+
+    with tab7:
+        st.subheader("Return and Overdue Reminders")
+        st.write("Email students whose books are overdue, or remind everyone with a book out.")
+        if not email_configured():
+            st.info("Email is not set up on this computer yet, so nothing can be sent. "
+                    "See “Email reminders” in README.md (SMTP_HOST, SMTP_PORT, SMTP_SENDER, SMTP_APP_PASSWORD).")
+        overdue_only = st.checkbox("Only books that are overdue", value=True, key="reminder_overdue_only")
+        targets = get_reminder_targets(overdue_only)
+        if not targets:
+            st.success("No overdue books right now." if overdue_only else "No books are out right now.")
+        else:
+            st.dataframe(pd.DataFrame(targets), width="stretch", hide_index=True)
+            missing = sum(1 for t in targets if not t["email"])
+            if missing:
+                st.caption(f"{missing} borrower(s) have no email address on file and will be skipped.")
+            if st.button(f"Send {len(targets)} reminder email(s)", key="send_reminders_btn",
+                         disabled=not email_configured()):
+                with st.spinner("Sending…"):
+                    sent, problems = send_reminders(staff_id, targets)
+                (st.success if sent else st.warning)(f"Sent {sent} of {len(targets)} reminder email(s).")
+                for problem in problems:
+                    st.warning(problem)
+
+    with tab8:
+        st.subheader("Staff Accounts")
+        staff_rows = get_staff_list()
+        st.dataframe(pd.DataFrame(staff_rows).drop(columns=["id"]), width="stretch", hide_index=True)
+        st.markdown("#### Add a staff member")
+        st.caption("Only signed-in staff can add staff. The new person signs in with the username and password set here.")
+        with st.form("add_staff_form", clear_on_submit=True):
+            new_name = st.text_input("Full name")
+            new_username = st.text_input("Staff username", placeholder="e.g. STAFF02")
+            new_email = st.text_input("Email address (optional)", placeholder="name@example.com")
+            new_dept = st.text_input("Department or role (optional)", placeholder="e.g. Circulation desk")
+            new_password = st.text_input("Password (at least 8 characters)", type="password")
+            if st.form_submit_button("Create staff account"):
+                ok, message = create_staff_account(staff_id, new_username, new_password, new_name, new_email, new_dept)
+                if ok:
+                    st.session_state.flash = message
+                    st.rerun()
+                st.error(message)
+
+    with tab9:
+        st.subheader("Library Settings")
+        st.write("The library’s borrowing rules. Changes apply to new loans and returns from now on; "
+                 "loans already made keep their due dates.")
+        st.caption("The starting values are placeholders. Replace them with the library’s official rules.")
+        with st.form("settings_form"):
+            entered = {}
+            for key, label, value, whole, low, high in get_settings():
+                if whole:
+                    entered[key] = st.number_input(label, min_value=int(low), max_value=int(high),
+                                                   value=int(value), step=1, key=f"set_{key}")
+                else:
+                    step = 0.01 if high <= 1 else 50.0
+                    entered[key] = st.number_input(label, min_value=float(low), max_value=float(high),
+                                                   value=float(value), step=step, key=f"set_{key}")
+            if st.form_submit_button("Save settings"):
+                changed, problems = save_settings(staff_id, entered)
+                for problem in problems:
+                    st.error(problem)
+                if not problems:
+                    st.session_state.flash = (f"Saved {changed} change(s). Each is recorded in the audit log."
+                                              if changed else "Nothing changed.")
+                    st.rerun()
 
     with tab5:
         st.subheader("System Audit Log")
