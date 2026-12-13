@@ -82,5 +82,32 @@ matches_file.write_text(json.dumps([{"copy_code": "BK027-A", "confidence": 0.95,
 bridge.main(["--user", "ada", "--matches", str(matches_file)])
 assert loans.get_all_loans()[0]["copy_code"] == "BK027-A"
 
+# two editions of one title: the edition printed on the cover decides; without it, staff decide
+db.add_book("BK040", "Public Relations Strategy", "Sandra Oliver", "", "Shelf 1", "BK040-A", edition="Second Edition")
+db.add_book("BK041", "Public Relations Strategy", "Sandra Oliver", "", "Shelf 1", "BK041-A", edition="Third Edition")
+catalogue = bridge.load_catalogue()
+third = bridge.rank_catalogue("PUBLIC RELATIONS STRATEGY Third Edition Sandra Oliver", catalogue)
+assert third["copy_code"] == "BK041-A" and third["confidence"] >= db.get_setting("match_threshold"), third
+second = bridge.rank_catalogue("Public Relations Strategy SECOND EDITION Sandra Oliver", catalogue)
+assert second["copy_code"] == "BK040-A" and second["confidence"] >= db.get_setting("match_threshold"), second
+no_edition = bridge.rank_catalogue("Public Relations Strategy Sandra Oliver", catalogue)
+assert no_edition["confidence"] < db.get_setting("match_threshold"), no_edition
+short_style = bridge.rank_catalogue("Public Relations Strategy 3rd ed. Sandra Oliver", catalogue)
+assert short_style["copy_code"] == "BK041-A" and short_style["confidence"] >= db.get_setting("match_threshold")
+assert bridge.edition_numbers("Third Edition") == bridge.edition_numbers("3rd Edition") == {3}
+assert bridge.edition_numbers("1-7th Edition") == {7} and bridge.edition_numbers("Gwaidayara") == set()
+assert bridge.edition_numbers("The third man") == set(), "an ordinal without 'edition' is not an edition"
+
+# an ISBN read off the back cover is an exact match; one shared by two copies on the shelf is not enough
+db.add_book("BK050", "Exploring Creativity", "Brian Moeran", "9781107033436", "Shelf 2", "BK050-A")
+isbn_read = bridge.rank_catalogue("ISBN 978-1-107-03343-6 Cambridge", bridge.load_catalogue())
+assert isbn_read["copy_code"] == "BK050-A" and isbn_read["confidence"] == 1.0, isbn_read
+connection = db.get_connection()
+connection.execute("INSERT INTO copies (book_id, copy_code) SELECT id, 'BK050-B' FROM books WHERE book_id = 'BK050'")
+connection.commit()
+connection.close()
+two_copies = bridge.rank_catalogue("ISBN 9781107033436", bridge.load_catalogue())
+assert two_copies["confidence"] < 1.0, two_copies
+
 shutil.rmtree(work)
 print("All bridge checks passed")

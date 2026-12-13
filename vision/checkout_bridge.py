@@ -27,6 +27,7 @@ The borrower is identified by Library ID / username (--user) or by the token ins
 """
 import argparse
 import json
+import re
 import shutil
 import sys
 import uuid
@@ -45,9 +46,12 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg"}
 
 # ---------- catalogue matching (pure functions, easy to test) ----------
 def load_catalogue(db_path=None):
-    """Copies that can be borrowed, with the text used to recognise them."""
-    return [{"copy_code": row["copy_code"],
-             "text": " ".join(str(row[col] or "") for col in ("title", "author", "isbn")).strip()}
+    """Copies that can be borrowed, with the text used to recognise them: title, author and edition
+    (exactly as printed, e.g. "Third Edition", so covers that show it tell editions apart). The ISBN is
+    kept apart: covers rarely show it, so it is used only as an exact match (see rank_catalogue)."""
+    return [{"copy_code": row["copy_code"], "edition": row["edition"] or "",
+             "isbn": re.sub(r"[^0-9X]", "", (row["isbn"] or "").upper()),
+             "text": " ".join(str(row[col] or "") for col in ("title", "author", "edition")).strip()}
             for row in db.get_books(db_path) if row["copy_status"] == "available"]
 
 
@@ -62,20 +66,47 @@ def text_score(ocr_text, catalogue_text):
     return (fuzz.token_set_ratio(ocr_text, catalogue_text) + fuzz.token_sort_ratio(ocr_text, catalogue_text)) / 200
 
 
+ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
+            "eighth": 8, "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12}
+
+
+def edition_numbers(text):
+    """Edition numbers mentioned in text, whatever the style: 'Third Edition', '3rd Edition', '3rd ed.'
+    all give {3}. Returns an empty set if no edition is mentioned."""
+    text = (text or "").lower()
+    if not re.search(r"\bed(ition|n|\.|\b)", text):
+        return set()
+    numbers = {ORDINALS[word] for word in re.findall(r"[a-z]+", text) if word in ORDINALS}
+    numbers |= {int(n) for n in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)\b", text)}
+    return numbers
+
+
 def rank_catalogue(ocr_text, catalogue):
     """Compare OCR text with every catalogue entry. Returns a match in the agreed format:
     {"copy_code", "confidence" (0 to 1), "top3": [[copy_code, score], ...]}, or None if no text.
     When the top two guesses are within AMBIGUOUS_GAP of each other (look-alike books, such as two
-    by the same author), confidence is capped below any sensible threshold so staff decide."""
+    by the same author), confidence is capped below any sensible threshold so staff decide, unless
+    the edition read from the cover matches the top guess and not the runner-up."""
     text = (ocr_text or "").lower().strip()
     if not text or not catalogue:
         return None
+    # an ISBN read off the book that belongs to exactly one copy on the shelf is proof enough
+    digits = re.sub(r"(?<=\d)[\s-](?=\d)", "", text.upper())
+    read_isbns = set(re.findall(r"\b97[89]\d{10}\b|\b\d{9}[\dX]\b", digits))
+    by_isbn = [entry["copy_code"] for entry in catalogue if entry.get("isbn") and entry["isbn"] in read_isbns]
+    if len(by_isbn) == 1:
+        return {"copy_code": by_isbn[0], "confidence": 1.0, "top3": [[by_isbn[0], 1.0]], "isbn_match": True}
+    editions = {entry["copy_code"]: entry.get("edition", "") for entry in catalogue}
     scored = sorted(((text_score(text, entry["text"].lower()), entry["copy_code"]) for entry in catalogue),
                     reverse=True)
     top3 = [[code, round(score, 3)] for score, code in scored[:3]]
     confidence = top3[0][1]
     if len(top3) > 1 and confidence - top3[1][1] < AMBIGUOUS_GAP:
-        confidence = min(confidence, 0.5)
+        read = edition_numbers(text)
+        best, runner_up = edition_numbers(editions[top3[0][0]]), edition_numbers(editions[top3[1][0]])
+        decided_by_edition = bool(read & best) and not (read & runner_up)
+        if not decided_by_edition:
+            confidence = min(confidence, 0.5)
     return {"copy_code": top3[0][0], "confidence": round(confidence, 3), "top3": top3}
 
 
