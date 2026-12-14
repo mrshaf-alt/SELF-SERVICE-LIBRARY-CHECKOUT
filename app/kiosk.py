@@ -3,12 +3,14 @@
 Run on the kiosk computer, from the repo root:
     streamlit run app/kiosk.py
 
-1. The student holds their library card up to the camera (QR code).
+1. The student shows their library ID card (QR code) to the camera. The card is required: students
+   are registered by library staff, and there is no password sign-in at the kiosk.
 2. They place their books under the camera and take one photo.
 3. Each book is found, named and borrowed, or sent to staff when the system is unsure.
 Returns are on the second tab. Staff use the main app (app/main_app.py) for reviews and fines.
 """
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -22,7 +24,7 @@ for folder in (APP_DIR, VISION_DIR):
         sys.path.insert(0, str(folder))
 
 from db_helper import (  # noqa: E402
-    authenticate, borrow_copy, db, get_available_copies, get_loans_for_user, init_db, loans, return_copy,
+    borrow_copy, db, get_available_copies, get_loans_for_user, init_db, loans, return_copy,
 )
 from library_card import read_card  # noqa: E402
 from ui_theme import apply_student_theme, hero_header, status_badge  # noqa: E402
@@ -68,19 +70,17 @@ if st.session_state.kiosk_user is None:
             set_user(user)
             st.rerun()
 
-    with st.expander("No card with you? Sign in instead"):
-        with st.form("kiosk_login"):
-            login = st.text_input("Username or Library ID")
-            password = st.text_input("Password", type="password")
-            if st.form_submit_button("Continue"):
-                person = authenticate(login, password)
-                if person is None or person["role"] != "user":
-                    st.error("Invalid username, ID or password.")
-                elif person["approval_status"] != "approved":
-                    st.error("Your account is not approved yet. Please see library staff.")
-                else:
-                    set_user(db.get_user(person["id"]))
-                    st.rerun()
+    with st.expander("Camera not working? Upload a photo of your library card instead"):
+        card_file = st.file_uploader("Photo of the card (JPG or PNG)", type=["jpg", "jpeg", "png"], key="card_file")
+        if card_file is not None:
+            token = read_card(card_file.getvalue())
+            user = db.get_user_by_qr(token) if token else None
+            if user is None:
+                st.error("That photo does not show an active library card. Please see library staff.")
+            else:
+                set_user(user)
+                st.rerun()
+    st.caption("No library card? Library staff register students and print cards at the desk.")
     st.stop()
 
 # ---------- step 2: books ----------
@@ -100,6 +100,15 @@ with top_right:
         finish()
         st.rerun()
 
+on_loan_now = [loan for loan in get_loans_for_user(user["id"]) if loan["status"] == "borrowed"]
+owed = sum(f["amount"] for f in loans.get_fines(user_id=user["id"], status="unpaid"))
+s1, s2, s3 = st.columns(3)
+s1.metric("Books on loan", len(on_loan_now))
+s2.metric("Next due date", min((l["due_date"] for l in on_loan_now), default="—"))
+s3.metric("Unpaid fines", f"NGN {owed:,.0f}")
+if owed:
+    st.warning("You have unpaid fines. Please pay at the library desk.")
+
 borrow_tab, return_tab = st.tabs(["Borrow books", "Return books"])
 
 if "flash" in st.session_state:
@@ -116,10 +125,15 @@ with borrow_tab:
         st.write("Place your books flat under the camera, covers or spines facing up, not overlapping. "
                  "Then take one photo.")
         books_photo = st.camera_input("Photo of your books", key="books_cam")
+        books_file = st.file_uploader("…or upload a photo of the books", type=["jpg", "jpeg", "png"],
+                                      key="books_file")
+        books_photo = books_photo or books_file
         if books_photo is not None and st.button("Check out these books", type="primary"):
-            with st.spinner("Finding and checking each book…"):
+            with st.spinner("Finding and reading each book…"):
                 image = Image.open(books_photo).convert("RGB")
+                started = time.monotonic()
                 st.session_state.results = pipeline.checkout_photo(user["id"], image, detector, matcher)
+                st.session_state.took = time.monotonic() - started
 
         titles = {row["copy_code"]: row["title"] for row in db.get_books()}
         labels = {"borrowed": "✅ Borrowed", "flagged": "🕒 Sent to staff to confirm",
@@ -134,6 +148,8 @@ with borrow_tab:
                              "Result": labels.get(r["status"], r["status"]),
                              "Details": r["message"]})
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if st.session_state.get("took") is not None:
+                st.caption(f"Checked {len(results)} book(s) in {st.session_state.took:.0f} seconds.")
             if any(r["status"] == "flagged" for r in results):
                 st.info("Staff will confirm the books marked 'Sent to staff'. You can take them with you.")
             if any(r["status"] in ("no_text", "no_books", "refused") for r in results):

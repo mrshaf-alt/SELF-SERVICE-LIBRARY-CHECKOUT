@@ -47,11 +47,11 @@ def _seed_demo_data():
     db.add_staff("STAFF01", "staff123", "Demo Staff")
     staff = db.get_staff(username="STAFF01")
 
-    _, _, student = db.register_user("STU001", "user123", "Demo Student (approved)", "stu001@example.com",
-                                     "08000000001", "Demo address, Abuja", _demo_photo((96, 165, 250)))
-    db.set_user_status(staff["id"], student["user_id"], "approved")
-    db.register_user("STU002", "user123", "Demo Student (pending)", "stu002@example.com",
-                     "08000000002", "Demo address, Abuja", _demo_photo((251, 191, 36)))
+    # students are registered by staff at the desk (approved at once, card issued)
+    _, _, student = db.register_student(staff["id"], "Demo Student One", "stu001@example.com", "08000000001",
+                                        "Demo address, Abuja", _demo_photo((96, 165, 250)))
+    db.register_student(staff["id"], "Demo Student Two", "stu002@example.com", "08000000002",
+                        "Demo address, Abuja", _demo_photo((251, 191, 36)))
 
     # the real library catalogue (data/catalogue.csv); the students, loans and flags below are demo only
     rows, errors, _ = load_catalogue.read_catalogue(load_catalogue.DEFAULT_CSV)
@@ -303,4 +303,62 @@ def save_settings(staff_id, new_values):
         else:
             problems.append(message)
     return changed, problems
+
+
+# ---------- students: registered and served by staff ----------
+def register_student(staff_id, full_name, email, phone, address, photo_bytes):
+    """Returns (success, message, user_id)."""
+    ok, message, info = db.register_student(staff_id, full_name, email, phone, address, photo_bytes)
+    return ok, message, info["user_id"] if ok else None
+
+
+def find_students(query=""):
+    """Students for the records list, with how many books they hold and what they owe."""
+    unpaid = {}
+    for fine in loans.get_fines(status="unpaid"):
+        unpaid[fine["user_id"]] = unpaid.get(fine["user_id"], 0) + fine["amount"]
+    holding = {}
+    for loan in loans.get_all_loans():
+        if not loan["return_date"]:
+            holding[loan["user_code"]] = holding.get(loan["user_code"], 0) + 1
+    return [{"id": row["id"], "library_id": row["user_code"], "name": row["full_name"] or row["username"],
+             "email": row["email"] or "", "phone": row["phone"] or "", "status": row["status"],
+             "books_on_loan": holding.get(row["user_code"], 0), "unpaid_fines_ngn": unpaid.get(row["id"], 0)}
+            for row in db.search_students(query)]
+
+
+def get_student_record(user_id):
+    """Everything about one student for the record page, or None if not found."""
+    row = db.get_user(user_id)
+    if row is None:
+        return None
+    all_loans = get_loans_for_user(user_id)
+    return {
+        "id": row["id"], "library_id": row["user_code"], "name": row["full_name"] or row["username"],
+        "email": row["email"] or "", "phone": row["phone"] or "", "address": row["address"] or "",
+        "status": row["status"], "registered": row["created_at"], "photo": _photo(row["photo_path"]),
+        "on_loan": [l for l in all_loans if l["status"] == "borrowed"],
+        "returned": [l for l in all_loans if l["status"] == "returned"],
+        "fines": get_fines_for_user(user_id),
+        "history": [dict(h) for h in db.get_user_history(user_id)],
+    }
+
+
+def desk_borrow(staff_id, user_id, copy_code):
+    ok, message, _ = loans.borrow_book(user_id, copy_code, confirmed_by=staff_id)
+    return ok, message
+
+
+def desk_return(staff_id, copy_code):
+    ok, message, _ = loans.return_book(copy_code, staff_id=staff_id)
+    return ok, message
+
+
+def desk_renew(staff_id, loan_id):
+    ok, message, _ = loans.renew_loan(loan_id, staff_id=staff_id)
+    return ok, message
+
+
+def desk_fine_paid(staff_id, fine_id):
+    return loans.record_fine_payment(fine_id, staff_id=staff_id)
 

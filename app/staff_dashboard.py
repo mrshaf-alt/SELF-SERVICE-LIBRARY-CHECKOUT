@@ -2,6 +2,14 @@ import pandas as pd
 import streamlit as st
 from db_helper import (
     confirm_flagged_checkout,
+    desk_borrow,
+    desk_fine_paid,
+    desk_renew,
+    desk_return,
+    find_students,
+    get_available_copies,
+    get_student_record,
+    register_student,
     create_staff_account,
     email_configured,
     get_all_fines,
@@ -40,10 +48,11 @@ def render_staff_dashboard(staff_user: dict):
     staff_id = staff_user["id"]
     hero_header(
         "📚 Library Staff Control Center",
-        f"Welcome back, {staff_user['full_name']} ({staff_user['user_code']}) — Manage approvals, reviews, fines & records",
+        f"Welcome back, {staff_user['full_name']} ({staff_user['user_code']}) — Register students, issue cards, "
+        "manage loans, fines & records",
     )
 
-    pending = get_pending_users()
+    students = find_students()
     flagged = get_flagged_checkouts()
     unpaid_fines = get_unpaid_fines()
     all_loans = get_all_loans()
@@ -51,7 +60,7 @@ def render_staff_dashboard(staff_user: dict):
 
     m1, m2, m3, m4 = st.columns(4)
     with m1:
-        stat_card("Pending Approvals", str(len(pending)), "amber")
+        stat_card("Registered Students", str(len(students)), "amber")
     with m2:
         stat_card("Flagged Checkouts", str(len(flagged)), "purple")
     with m3:
@@ -59,43 +68,16 @@ def render_staff_dashboard(staff_user: dict):
     with m4:
         stat_card("Active Borrowed Books", str(len(active_borrows)), "green")
 
-    tab1, tab2, tab3, tab7, tab6, tab8, tab9, tab4, tab5 = st.tabs(
-        ["User Approvals", "Low-Confidence Review", "Fine Waivers", "Reminders", "Library Cards",
+    tab1, tab0, tab2, tab3, tab7, tab6, tab8, tab9, tab4, tab5 = st.tabs(
+        ["Students", "Register Student", "Low-Confidence Review", "Fine Waivers", "Reminders", "Library Cards",
          "Staff Accounts", "Library Settings", "All System Records", "Audit Log"]
     )
 
     with tab1:
-        st.subheader("Pending Student Registrations")
-        st.write("Approve newly registered students so their ID works for borrowing and returning books.")
-        if not pending:
-            st.success("All caught up! No pending user registrations right now.")
-        else:
-            for u in pending:
-                photo_col, details_col = st.columns([1, 5])
-                with photo_col:
-                    if u["photo"]:
-                        st.image(u["photo"], width=110)
-                    else:
-                        st.caption("No photo")
-                details_col.markdown(
-                    f"""
-                    <div class="item-card">
-                        <strong>{u['full_name']}</strong> &nbsp;<code>{u['user_code']}</code> &nbsp;
-                        {status_badge(u['approval_status'])}<br>
-                        <small style="color:#6b7280;">Username: {u['username']} • Email: {u['email']} • Phone: {u['phone']}<br>
-                        Address: {u['address']} • Registered: {u['registered_at']}</small>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                col1, col2, _ = st.columns([1, 1, 4])
-                with col1:
-                    if st.button("Approve", key=f"approve_{u['id']}"):
-                        _act(update_user_approval(staff_id, u["id"], "approved"))
-                with col2:
-                    if st.button("Deactivate", key=f"deactivate_{u['id']}"):
-                        _act(update_user_approval(staff_id, u["id"], "deactivated"))
-                st.divider()
+        render_student_records(staff_id)
+
+    with tab0:
+        render_register_student(staff_id)
 
     with tab2:
         st.subheader("Low-Confidence Book Match Review")
@@ -278,3 +260,152 @@ def render_staff_dashboard(staff_user: dict):
             st.info("No actions recorded yet.")
         else:
             st.dataframe(pd.DataFrame(logs), width="stretch")
+
+
+# ---------- register a student (staff only) ----------
+def render_register_student(staff_id):
+    st.subheader("Register a Student")
+    st.write("Students are registered here by library staff. The account is approved straight away and a "
+             "library ID card with a QR code is issued. The student uses the card at the kiosk to borrow books.")
+    with st.form("register_student_form", clear_on_submit=False):
+        full_name = st.text_input("Full name")
+        email = st.text_input("Email address", placeholder="name@example.com")
+        phone = st.text_input("Phone number", placeholder="08012345678")
+        address = st.text_area("Home address", placeholder="House number, street, area, city")
+        uploaded = st.file_uploader("Passport photo (JPG or PNG, max 5 MB)", type=["jpg", "jpeg", "png"],
+                                    key="reg_staff_upload")
+        submitted = st.form_submit_button("Register student and issue card", type="primary")
+
+    st.session_state.setdefault("reg_staff_camera", False)
+    label = "🔴 Turn camera off" if st.session_state.reg_staff_camera else "📷 Take the photo with the camera instead"
+    if st.button(label, key="reg_staff_camera_toggle"):
+        st.session_state.reg_staff_camera = not st.session_state.reg_staff_camera
+        st.rerun()
+    snapshot = st.camera_input("Passport photo", key="reg_staff_cam") if st.session_state.reg_staff_camera else None
+
+    if submitted:
+        photo = snapshot or uploaded
+        ok, message, user_id = register_student(staff_id, full_name, email, phone, address,
+                                                photo.getvalue() if photo is not None else None)
+        if ok:
+            st.session_state.last_registered = user_id
+            st.session_state.reg_staff_camera = False
+            st.success(message)
+        else:
+            st.error(message)
+
+    new_id = st.session_state.get("last_registered")
+    if new_id:
+        record = get_student_record(new_id)
+        if record:
+            st.markdown(f"#### Library ID card for {record['name']}")
+            card = get_card_png(new_id)
+            st.image(card, width=460)
+            st.download_button("Download card to print (PNG, 85.6 x 54 mm)", card,
+                               file_name=f"library-card-{record['library_id']}.png", mime="image/png",
+                               key=f"dl_new_{new_id}")
+            if st.button("Register another student", key="reg_another"):
+                st.session_state.pop("last_registered", None)
+                st.rerun()
+
+
+# ---------- student records ----------
+def render_student_records(staff_id):
+    st.subheader("Student Records")
+    query = st.text_input("Search by name, Library ID, email or phone", key="student_search")
+    found = find_students(query)
+    if not found:
+        st.info("No students found." if query else "No students yet. Register one in the Register Student tab.")
+        return
+    table = pd.DataFrame(found).drop(columns=["id"])
+    st.dataframe(table, width="stretch", hide_index=True)
+
+    people = {s["id"]: f"{s['name']} ({s['library_id']})" for s in found}
+    chosen = st.selectbox("Open a student’s record", list(people), format_func=lambda i: people[i],
+                          key="student_open")
+    record = get_student_record(chosen)
+    if record is None:
+        return
+    st.divider()
+
+    photo_col, info_col, card_col = st.columns([1, 3, 2])
+    with photo_col:
+        if record["photo"]:
+            st.image(record["photo"], width=130)
+    with info_col:
+        st.markdown(f"### {record['name']}")
+        st.markdown(f"**Library ID:** `{record['library_id']}` &nbsp; {status_badge(record['status'])}",
+                    unsafe_allow_html=True)
+        st.write(f"**Email:** {record['email']}  \n**Phone:** {record['phone']}  \n"
+                 f"**Address:** {record['address']}  \n**Registered:** {record['registered']}")
+    with card_col:
+        st.download_button("Download library card", get_card_png(record["id"]),
+                           file_name=f"library-card-{record['library_id']}.png", mime="image/png",
+                           key=f"dl_card_{record['id']}")
+        if record["status"] == "approved":
+            if st.button("Deactivate this student", key=f"deact_{record['id']}"):
+                _act(update_user_approval(staff_id, record["id"], "deactivated"))
+        else:
+            if st.button("Reactivate this student", key=f"react_{record['id']}"):
+                _act(update_user_approval(staff_id, record["id"], "approved"))
+
+    unpaid = [f for f in record["fines"] if f["status"] == "unpaid"]
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        stat_card("Books on loan", str(len(record["on_loan"])), "blue")
+    with c2:
+        stat_card("Books returned", str(len(record["returned"])), "purple")
+    with c3:
+        owed = sum(f["amount_ngn"] for f in unpaid)
+        stat_card("Unpaid fines", f"NGN {owed:,.0f}", "pink" if owed else "green")
+
+    st.markdown("#### Books on loan")
+    if not record["on_loan"]:
+        st.write("None right now.")
+    for loan in record["on_loan"]:
+        a, b, c = st.columns([4, 1, 1])
+        a.markdown(f"**{loan['book_title']}** `{loan['copy_code']}` — borrowed {loan['borrowed_date']}, "
+                   f"due **{loan['due_date']}**")
+        if b.button("Return", key=f"rec_ret_{loan['id']}"):
+            _act(desk_return(staff_id, loan["copy_code"]))
+        if c.button("Renew", key=f"rec_ren_{loan['id']}"):
+            _act(desk_renew(staff_id, loan["id"]))
+
+    if record["status"] == "approved":
+        with st.expander("Borrow a book for this student at the desk"):
+            available = get_available_copies()
+            if available:
+                code = st.selectbox("Book copy", list(available), format_func=lambda c: available[c],
+                                    key=f"rec_pick_{record['id']}")
+                if st.button("Lend this book", key=f"rec_lend_{record['id']}"):
+                    _act(desk_borrow(staff_id, record["id"], code))
+            else:
+                st.info("No copies are on the shelf right now.")
+
+    st.markdown("#### Fines")
+    if not record["fines"]:
+        st.write("No fines.")
+    for fine in record["fines"]:
+        a, b, c = st.columns([4, 1, 2])
+        a.markdown(f"**{fine['book_title']}** — {fine['days_overdue']} day(s) late, NGN {fine['amount_ngn']:,.0f} "
+                   f"&nbsp; {status_badge(fine['status'])}", unsafe_allow_html=True)
+        if fine["status"] == "unpaid":
+            if b.button("Mark paid", key=f"rec_paid_{fine['id']}"):
+                _act(desk_fine_paid(staff_id, fine["id"]))
+            reason = c.text_input("Waive reason", key=f"rec_wr_{fine['id']}", label_visibility="collapsed",
+                                  placeholder="Reason to waive")
+            if c.button("Waive", key=f"rec_waive_{fine['id']}"):
+                _act(waive_fine(staff_id, fine["id"], reason))
+
+    st.markdown("#### Returned books")
+    if record["returned"]:
+        st.dataframe(pd.DataFrame(record["returned"])[["book_title", "copy_code", "borrowed_date", "due_date",
+                                                       "returned_date"]], width="stretch", hide_index=True)
+    else:
+        st.write("No returns yet.")
+
+    st.markdown("#### Activity history")
+    st.caption("Every registration, card, borrow, return, renewal and fine for this student, and who did it.")
+    if record["history"]:
+        st.dataframe(pd.DataFrame(record["history"]), width="stretch", hide_index=True)
+
