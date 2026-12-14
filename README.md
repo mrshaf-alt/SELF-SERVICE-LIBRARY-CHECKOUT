@@ -1,7 +1,7 @@
 # SELF-SERVICE-LIBRARY-CHECKOUT
 GROUP 5 SELF-SERVICE LIBRARY CHECKOUT: ID CARD AND BOOK RECOGNITION AUTOMATIC LOAN AND FINES
 
-Students register with a passport photo, get a QR library card, and borrow books at a kiosk that recognises the books with a camera. Loans, renewals and fines follow the library's settings. Staff approve students, confirm books the camera is unsure about, waive fines, send reminders and print cards.
+Library staff register each student (with a passport photo) and issue a QR library ID card. Students show the card at the checkout kiosk, which recognises their books with a camera and records the loan. Every borrow, return, renewal and fine is kept in the student's record. Loans and fines follow the library's settings. Staff also confirm books the camera is unsure about, waive fines, send reminders and set the library's rules.
 
 ## What is where
 
@@ -30,11 +30,17 @@ pip install -r vision/requirements-vision.txt
 ## Run
 
 ```powershell
-streamlit run app/main_app.py     # students and staff
-streamlit run app/kiosk.py        # the self-service checkout kiosk
+streamlit run app/main_app.py     # library staff: register students, cards, records, loans, fines
+streamlit run app/kiosk.py        # the self-service checkout kiosk (library ID card required)
 ```
 
-The first run creates `backend/library.db`, loads the catalogue and adds demo accounts: staff `STAFF01` / `staff123`, student `STU001` / `user123`. These are demo data only: change the staff password and remove the demo students before real use.
+The first run creates `backend/library.db`, loads the catalogue and adds a demo staff account, `STAFF01` / `staff123`, and two demo students (print their cards from the **Students** tab to try the kiosk). These are demo data only: change the staff password and remove the demo students before real use.
+
+### How it works day to day
+
+1. **Register:** a student comes to the desk. Staff open **Register Student**, enter the details and passport photo, and print the library ID card.
+2. **Borrow:** at the kiosk the student shows the card's QR code, then photographs the books. Each book is read and matched with the catalogue; confident matches are lent at once, uncertain ones go to staff.
+3. **Records:** in the **Students** tab staff search for a student and open their record: books on loan, returns, fines, and an activity history showing every borrow, return, renewal and fine, and who did it (the kiosk or a named staff member). Staff can also return, renew, lend, take payment or waive a fine from the record.
 
 ## Email reminders
 
