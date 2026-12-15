@@ -313,7 +313,7 @@ def render_catalogue(key_prefix: str):
     rows = db.get_books()
     total = len(rows)
     avail = sum(1 for r in rows if (r["copy_status"] or "").lower() == "available")
-    borrowed = sum(1 for r in rows if (r["copy_status"] or "").lower() in ("borrowed", "checked_out"))
+    borrowed = sum(1 for r in rows if (r["copy_status"] or "").lower() in ("on_loan", "borrowed", "checked_out"))
 
     m1, m2, m3 = st.columns(3)
     m1.metric("Total copies", total)
@@ -337,7 +337,7 @@ def render_catalogue(key_prefix: str):
         st_val = (r["copy_status"] or "unknown").lower()
         if status_filter == "Available" and st_val != "available":
             continue
-        if status_filter == "Borrowed" and st_val not in ("borrowed", "checked_out"):
+        if status_filter == "Borrowed" and st_val not in ("on_loan", "borrowed", "checked_out"):
             continue
         haystack = " ".join(
             str(r[col] or "") for col in ("title", "author", "edition", "copy_code")
