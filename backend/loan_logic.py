@@ -242,8 +242,10 @@ def checkout_from_match(user_id, match, image_path=None, today=None, db_path=Non
         ok, message, _ = borrow_book(user_id, target_code, today=today, db_path=db_path)
         return ok, message, "borrowed" if ok else "refused"
 
-    # Refuse already-borrowed books directly instead of queueing them for staff review
-    if copy_code and (conf >= 0.60 or sim >= 0.65):
+    # Refuse already-borrowed books directly instead of queueing them for staff review,
+    # unless the matcher itself flagged an ambiguous top-2 tie or OCR conflict.
+    ambiguous = match.get("flag_reason") in ("close_top2_margin", "ocr_conflict")
+    if copy_code and not ambiguous and (conf >= 0.60 or sim >= 0.65):
         resolved, total = _pick_available_copy(copy_code, allow_sibling=allow_sibling, db_path=db_path)
         if resolved is None and total > 0:
             msg = "All copies of this book are currently borrowed." if total > 1 else "This book is already borrowed."
