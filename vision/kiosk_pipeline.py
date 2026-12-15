@@ -64,7 +64,7 @@ def load_matcher(db_path=None):
     Prefers FusionMatcher (Barcode + CLIP + optional OCR tie-breaker), then ImageMatcher, then OCR.
     Note: live copy availability is refreshed on every checkout_photo() call so cached matchers never go stale.
     """
-    catalogue = bridge.load_catalogue(db_path, include_all=True)
+    catalogue = bridge.load_catalogue(db_path)
     try:
         import matcher as fusion
         if fusion.DEFAULT_INDEX.is_file():
@@ -112,22 +112,24 @@ def _run_matcher(matcher, image_path, available):
     return matcher(image_path)
 
 
-def checkout_photo(user_id, image, detector, matcher, db_path=None):
+def checkout_photo(user_id, image, detector, matcher, db_path=None, staff_id=None):
     """Find, name and check out every book in one photo. Returns a list of result dictionaries:
     {"item", "status" ('borrowed', 'flagged', 'refused', 'no_text', or 'no_books'), "message", "match"}."""
     crops = detector.detect(image) if detector else [image]
     if not crops:
         return [{"item": "photo", "status": "no_books", "message": "No books found. Move them closer and retake."}]
 
-    # Match against the full catalogue (including on-loan copies) so scanning an already-borrowed book
-    # is recognized accurately and refused with a clear message instead of mis-matching another title.
+    # Refresh available copies from the live database so @st.cache_resource never uses stale inventory
+    live_available = {entry["copy_code"] for entry in bridge.load_catalogue(db_path)}
+
     folder = Path(tempfile.mkdtemp(prefix="kiosk-"))
     items = []
     for number, crop in enumerate(crops, start=1):
         path = folder / f"book_{number}.png"
         crop.convert("RGB").save(path)
-        items.append((f"Book {number}", _run_matcher(matcher, path, None), path))
+        items.append((f"Book {number}", _run_matcher(matcher, path, live_available), path))
     try:
-        return bridge.process(user_id, items, db_path=db_path)   # flagged crops are copied to backend/crops
+        extra = {"staff_id": staff_id} if staff_id else {}   # desk checkout: record the member of staff
+        return bridge.process(user_id, items, db_path=db_path, **extra)   # flagged crops are copied to backend/crops
     finally:
         shutil.rmtree(folder, ignore_errors=True)
