@@ -12,6 +12,7 @@ Append ?debug=1 to the URL to view kiosk detector/matcher diagnostics.
 """
 import html
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -374,12 +375,55 @@ def render_catalogue(key_prefix: str):
 
 
 
-@st.cache_resource(show_spinner="Loading book recognition…")
+class _RecognitionPreloader:
+    """Loads YOLO + matcher on a background thread so Step 2 opens instantaneously."""
+
+    def __init__(self):
+        self._done = threading.Event()
+        self._result = None
+        self._error = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            import kiosk_pipeline
+
+            detector, detector_note = kiosk_pipeline.load_detector()
+            matcher, kind, matcher_note = kiosk_pipeline.load_matcher()
+            self._result = (kiosk_pipeline, detector, matcher, kind, [detector_note, matcher_note])
+        except Exception as exc:
+            self._error = exc
+        finally:
+            self._done.set()
+
+    def ready(self) -> bool:
+        return self._done.is_set()
+
+    def get(self):
+        self._done.wait()
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+@st.cache_resource(show_spinner=False)
+def _preloader() -> _RecognitionPreloader:
+    return _RecognitionPreloader()
+
+
+def start_recognition_warmup():
+    """Kick off background model loading as soon as the kiosk opens (Step 1)."""
+    _preloader()
+
+
 def recognition():
-    import kiosk_pipeline
-    detector, detector_note = kiosk_pipeline.load_detector()
-    matcher, kind, matcher_note = kiosk_pipeline.load_matcher()
-    return kiosk_pipeline, detector, matcher, kind, [detector_note, matcher_note]
+    """Return the preloaded (pipeline, detector, matcher, kind, notes), waiting only if still warming up."""
+    loader = _preloader()
+    if loader.ready():
+        return loader.get()
+    with st.spinner("Finishing book recognition warm-up…"):
+        return loader.get()
 
 
 def finish():
@@ -401,6 +445,7 @@ def render_kiosk():
     apply_student_theme()
     init_db()
     apply_kiosk_polish()
+    start_recognition_warmup()
 
     st.session_state.setdefault("kiosk_user", None)
     st.session_state.setdefault("card_cam_on", False)
@@ -536,13 +581,16 @@ def render_kiosk():
         st.success(st.session_state.pop("flash"))
 
     with borrow_tab:
-        try:
-            pipeline, detector, matcher, kind, notes = recognition()
-        except Exception:  # a broken install must not stop people borrowing by the list
-            pipeline = detector = matcher = None
-            notes = []
+        loader = _preloader()
+        matcher_unavailable = False
+        if loader.ready():
+            try:
+                _, _, _m, _, _ = loader.get()
+                matcher_unavailable = _m is None
+            except Exception:
+                matcher_unavailable = True
 
-        if matcher is None:
+        if matcher_unavailable:
             st.warning("Book recognition is not set up on this kiosk yet. Choose your book from the list below.")
         else:
             left_col, right_col = st.columns([1.2, 1], gap="large")
@@ -580,13 +628,17 @@ def render_kiosk():
                 active_photo = books_photo or books_file
                 if active_photo is not None:
                     if st.button("Check out these books", type="primary", use_container_width=True):
-                        with st.spinner("Detecting and matching your books…"):
-                            image = Image.open(active_photo).convert("RGB")
-                            started = time.monotonic()
-                            st.session_state.results = pipeline.checkout_photo(user["id"], image, detector, matcher)
-                            st.session_state.took = time.monotonic() - started
-                            st.session_state.book_cam_on = False
-                        st.rerun()
+                        pipeline, detector, matcher, kind, notes = recognition()
+                        if matcher is None:
+                            st.error("Book recognition is not set up on this kiosk yet. Choose your book from the list below.")
+                        else:
+                            with st.spinner("Detecting and matching your books…"):
+                                image = Image.open(active_photo).convert("RGB")
+                                started = time.monotonic()
+                                st.session_state.results = pipeline.checkout_photo(user["id"], image, detector, matcher)
+                                st.session_state.took = time.monotonic() - started
+                                st.session_state.book_cam_on = False
+                            st.rerun()
 
             with right_col:
                 st.markdown("#### Checkout summary")
@@ -635,7 +687,7 @@ def render_kiosk():
                     if any(r["status"] in ("no_text", "no_books", "refused") for r in results):
                         st.caption("Try better lighting, retake the photo, or pick the book from the list below.")
 
-        with st.expander("Choose a book from the list" if matcher else "Borrow by copy code", expanded=matcher is None):
+        with st.expander("Choose a book from the list" if not matcher_unavailable else "Borrow by copy code", expanded=matcher_unavailable):
             available = get_available_copies()
             if available:
                 with st.form("manual_borrow"):
