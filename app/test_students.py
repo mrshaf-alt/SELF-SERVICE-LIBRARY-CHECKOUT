@@ -86,5 +86,26 @@ assert not loans.borrow_book(sid, "BK004-A")[0]
 assert db.get_user_by_qr(student["qr_token"]) is None
 assert ("user_deactivated", "DESK1") in [(h["action"], h["by_whom"]) for h in db.get_user_history(sid)]
 
+# ---------- desk checkout: staff scan the card, then a camera match lends the book under their name ----------
+db_helper.update_user_approval(desk, sid, "approved")
+assert db_helper.verify_card(db_helper.get_card_png(sid)) [0] == "ok"
+blank = io.BytesIO(); Image.new("RGB", (200, 200), "white").save(blank, "PNG")
+assert db_helper.verify_card(blank.getvalue())[0] == "no_card"
+old_card = db_helper.get_card_png(sid)
+db_helper.reissue_card(desk, sid)
+assert db_helper.verify_card(old_card)[0] == "not_registered", "a replaced card is not accepted"
+db_helper.update_user_approval(desk, sid, "deactivated")
+result, row = db_helper.verify_card(db_helper.get_card_png(sid))
+assert result == "inactive" and row["id"] == sid
+db_helper.update_user_approval(desk, sid, "approved")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vision"))
+import checkout_bridge  # noqa: E402
+match = {"copy_code": "BK004-A", "confidence": 0.95, "top3": [["BK004-A", 0.95]]}
+out = checkout_bridge.process(sid, [("Book 1", match, None)], staff_id=desk)
+assert out[0]["status"] == "borrowed", out
+desk_loan = [h for h in db.get_user_history(sid) if h["action"] == "borrow"][0]      # newest first
+assert desk_loan["by_whom"] == "DESK1" and "at the desk" in desk_loan["details"], dict(desk_loan)
+
 shutil.rmtree(work)
 print("All student registration and record checks passed")
