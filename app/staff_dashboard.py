@@ -913,6 +913,103 @@ def _add_catalogue_book(
     return True, f"Added {copy_code} — {title} to the live catalogue.{note}"
 
 
+def _remove_catalogue_copy(staff_id: int, copy_code: str) -> tuple[bool, str]:
+    """Remove an available copy from SQLite, data/catalogue.csv, reference cover, and CLIP index."""
+    copy_code = re.sub(r"\s+", "", copy_code or "").upper()
+    if not copy_code:
+        return False, "Select a copy code to remove."
+
+    conn = db.get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT c.id AS copy_pk, c.book_id AS book_pk, c.status, b.book_id, b.title
+            FROM copies c
+            JOIN books b ON b.id = c.book_id
+            WHERE c.copy_code = ?
+            """,
+            (copy_code,),
+        ).fetchone()
+        if row is None:
+            return False, f"Copy {copy_code} was not found."
+        active_loan = conn.execute(
+            "SELECT id FROM loans WHERE copy_id = ? AND return_date IS NULL",
+            (row["copy_pk"],),
+        ).fetchone()
+        if active_loan is not None or str(row["status"] or "").lower() != "available":
+            return False, f"{copy_code} is currently on loan. Return it first before removing."
+
+        # Clean up any closed loans/fines/flags tied to this copy so rehearsal copies delete cleanly
+        loan_ids = [r["id"] for r in conn.execute("SELECT id FROM loans WHERE copy_id = ?", (row["copy_pk"],)).fetchall()]
+        if loan_ids:
+            placeholders = ",".join("?" for _ in loan_ids)
+            conn.execute(f"DELETE FROM fines WHERE loan_id IN ({placeholders})", loan_ids)
+            conn.execute("DELETE FROM loans WHERE copy_id = ?", (row["copy_pk"],))
+        conn.execute(
+            "DELETE FROM flagged_checkouts WHERE resolved_copy_id = ? OR candidate_copy_id = ?",
+            (row["copy_pk"], row["copy_pk"]),
+        )
+        conn.execute("DELETE FROM copies WHERE id = ?", (row["copy_pk"],))
+
+        remaining = conn.execute("SELECT COUNT(*) AS n FROM copies WHERE book_id = ?", (row["book_pk"],)).fetchone()["n"]
+        if remaining == 0:
+            conn.execute("DELETE FROM books WHERE id = ?", (row["book_pk"],))
+
+        db.write_audit(conn, staff_id, "remove_book", copy_code, f"Removed {row['title']}")
+        conn.commit()
+        removed_title = row["title"]
+    finally:
+        conn.close()
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # Sync data/catalogue.csv
+    csv_path = repo_root / "data" / "catalogue.csv"
+    if csv_path.is_file():
+        try:
+            with open(csv_path, encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                fieldnames = reader.fieldnames or []
+                kept = [r for r in reader if (r.get("copy_code") or "").strip().upper() != copy_code]
+            if fieldnames:
+                with open(csv_path, "w", encoding="utf-8", newline="") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=fieldnames)
+                    writer.writeheader()
+                    writer.writerows(kept)
+        except Exception:
+            pass
+
+    # Remove saved reference cover photo if present
+    cover_path = repo_root / "data" / "reference_covers" / f"{copy_code}_front.jpg"
+    if cover_path.is_file():
+        try:
+            cover_path.unlink()
+        except Exception:
+            pass
+
+    # Remove from CLIP matcher_index.npz if present
+    index_path = repo_root / "vision" / "matcher_index.npz"
+    if index_path.is_file():
+        try:
+            import numpy as np
+
+            with np.load(index_path, allow_pickle=False) as data:
+                codes = data["codes"]
+                keep = codes != copy_code
+                if not bool(np.all(keep)):
+                    np.savez_compressed(
+                        index_path,
+                        model=str(data["model"]),
+                        embeddings=data["embeddings"][keep],
+                        codes=codes[keep],
+                        paths=data["paths"][keep],
+                    )
+        except Exception:
+            pass
+
+    return True, f"Removed {copy_code} — {removed_title} from SQLite, catalogue.csv, and CLIP index."
+
+
 def _render_catalogue_manager(staff_id: int, all_books: list):
     st.subheader("Catalogue & Add New Book")
     st.caption(
@@ -990,4 +1087,36 @@ def _render_catalogue_manager(staff_id: int, all_books: list):
             or q in r["ISBN"].lower()
         ]
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+    st.divider()
+    with st.expander("🗑️ Remove an available book copy (e.g. after rehearsal)", expanded=False):
+        removable = [r for r in all_books if str(r["copy_status"] or "").lower() == "available"]
+        if not removable:
+            st.info("No available copies can be removed right now (return active loans first).")
+        else:
+            # Show newest copies first so newly added rehearsal books (e.g. BK031-A) are right at the top
+            removable_sorted = list(reversed(removable))
+            options = {r["copy_code"]: f"{r['copy_code']} — {r['title']}" for r in removable_sorted}
+            pick = st.selectbox(
+                "Select available copy to remove",
+                list(options),
+                format_func=lambda c: options[c],
+                key="remove_copy_select",
+            )
+            confirm = st.checkbox(
+                f"Yes, permanently remove {pick} from the database, catalogue.csv, and CLIP index",
+                key="remove_copy_confirm",
+            )
+            if st.button("Remove Copy", type="secondary", disabled=not confirm, key="remove_copy_btn"):
+                ok, msg = _remove_catalogue_copy(staff_id, pick)
+                if ok:
+                    st.cache_resource.clear()
+                    st.session_state["staff_notice"] = (
+                        "success",
+                        msg + " Reload the Kiosk tab if it is open in another window.",
+                    )
+                    st.rerun()
+                else:
+                    st.error(msg)
+
 
