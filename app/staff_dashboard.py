@@ -219,7 +219,7 @@ def render_staff_dashboard(staff_user: dict):
 
 
 # ---------- active loans (with direct return / renew) ----------
-def _render_active_loans(staff_id: int, active_borrows: list):
+def _render_active_loans(staff_id: int, active_borrows: list, names_by_code: dict):
     st.subheader("Active Borrowed Books")
     st.caption("See every copy currently out, who borrowed it, and return or renew it directly without hunting through accounts.")
 
@@ -235,20 +235,20 @@ def _render_active_loans(staff_id: int, active_borrows: list):
 
     shown = []
     for loan in active_borrows:
+        user_code = loan.get("user_code") or "—"
+        borrower = names_by_code.get(user_code, loan.get("full_name") or "Unknown student")
         hay = " ".join(
-            str(loan.get(k) or "") for k in ("book_title", "copy_code", "full_name", "user_code")
+            str(x or "") for x in (loan.get("book_title"), loan.get("copy_code"), borrower, user_code)
         ).lower()
         if not query or query in hay:
-            shown.append(loan)
+            shown.append((loan, borrower, user_code))
 
     if not shown:
         st.info("No active loans match your filter.")
         return
 
-    for loan in shown:
+    for loan, borrower, user_code in shown:
         c_info, c_ret, c_ren = st.columns([4.4, 1, 1], vertical_alignment="center")
-        borrower = loan.get("full_name") or "Unknown student"
-        user_code = loan.get("user_code") or "—"
         c_info.markdown(
             f"""
             <div class="loan-card">
