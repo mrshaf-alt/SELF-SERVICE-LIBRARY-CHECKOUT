@@ -86,21 +86,24 @@ try:
     assert res1[0]["status"] == "borrowed", res1
     assert res1[0]["match"]["copy_code"] == "BK027-A", res1
 
-    # 2. Second checkout with the SAME cached matcher (no OCR needed now because BK027-A is on loan!):
-    # Live availability refresh automatically excludes BK027-A -> BK028-A is cleanly borrowed!
-    cached_matcher.ocr_fn = None
+    # 2. Re-scanning the already-borrowed BK027-A -> refused directly (never silently borrows BK028-A)
     res2 = kp.checkout_photo(user["user_id"], twin_cover, detector=None, matcher=cached_matcher)
-    assert res2[0]["status"] == "borrowed", res2
-    assert res2[0]["match"]["copy_code"] == "BK028-A", res2
+    assert res2[0]["status"] == "refused", res2
+    assert "already borrowed" in res2[0]["message"].lower(), res2
 
-    # 3. Stranger book -> flagged for staff with crop stored in backend/crops
+    # 3. Visually identical twins with NO OCR tie-breaker -> flagged for staff (ambiguous top-2 tie)
+    cached_matcher.ocr_fn = None
+    res3 = kp.checkout_photo(user["user_id"], twin_cover, detector=None, matcher=cached_matcher)
+    assert res3[0]["status"] == "flagged", res3
+
+    # 4. Stranger book -> flagged for staff with crop stored in backend/crops
     stranger = Image.new("RGB", (260, 380), (128, 0, 128))
     ImageDraw.Draw(stranger).ellipse((40, 80, 220, 300), fill=(0, 200, 200))
-    res3 = kp.checkout_photo(user["user_id"], stranger, detector=None, matcher=cached_matcher)
-    assert res3[0]["status"] == "flagged", res3
+    res4 = kp.checkout_photo(user["user_id"], stranger, detector=None, matcher=cached_matcher)
+    assert res4[0]["status"] == "flagged", res4
     flags = loans.get_flagged_checkouts()
-    assert len(flags) == 1 and (db.CROP_DIR / flags[0]["image_path"]).exists(), flags
+    assert len(flags) == 2 and all((db.CROP_DIR / f["image_path"]).exists() for f in flags), flags
 
-    print("ALL KIOSK PIPELINE + LIVE AVAILABILITY E2E CHECKS PASSED")
+    print("ALL KIOSK PIPELINE E2E CHECKS PASSED")
 finally:
     shutil.rmtree(work, ignore_errors=True)
