@@ -31,10 +31,6 @@ def _staff_page():
             "📚 Self-Service Library — Staff Sign-in",
             "Register students, issue library ID cards, verify returns, and manage loans and catalogue",
         )
-        st.info(
-            "Demo login — Staff: `STAFF01` / `staff123`. Students do not sign in here: "
-            "they use their library ID card on the Self-Service Kiosk tab."
-        )
         with st.form("login_form"):
             login = st.text_input("Staff username")
             password = st.text_input("Password", type="password")
