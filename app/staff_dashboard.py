@@ -1,16 +1,12 @@
 import html
 import pandas as pd
 import streamlit as st
+import db_helper
 from db_helper import (
     confirm_flagged_checkout,
     create_staff_account,
     db,
-    desk_borrow,
-    desk_fine_paid,
-    desk_renew,
-    desk_return,
     email_configured,
-    find_students,
     get_all_fines,
     get_all_loans,
     get_all_users,
@@ -19,20 +15,49 @@ from db_helper import (
     get_available_copies,
     get_card_png,
     get_flagged_checkouts,
+    get_pending_users,
     get_reminder_targets,
     get_settings,
     get_staff_list,
-    get_student_record,
     get_unpaid_fines,
-    register_student,
+    pay_fine,
     reissue_card,
     reject_flagged_checkout,
+    renew_loan,
+    return_copy,
     save_settings,
     send_reminders,
     update_user_approval,
     waive_fine,
 )
 from ui_theme import stat_card, status_badge
+
+# Optional helpers added in newer main commits (gracefully supported if present)
+_find_students = getattr(db_helper, "find_students", None)
+_get_student_record = getattr(db_helper, "get_student_record", None)
+_register_student = getattr(db_helper, "register_student", None)
+_desk_borrow = getattr(db_helper, "desk_borrow", None)
+_desk_return = getattr(db_helper, "desk_return", None)
+_desk_renew = getattr(db_helper, "desk_renew", None)
+_desk_fine_paid = getattr(db_helper, "desk_fine_paid", None)
+
+
+def _do_return(staff_id: int, copy_code: str):
+    if _desk_return is not None:
+        return _desk_return(staff_id, copy_code)
+    return return_copy(copy_code)
+
+
+def _do_renew(staff_id: int, loan_id: int):
+    if _desk_renew is not None:
+        return _desk_renew(staff_id, loan_id)
+    return renew_loan(loan_id)
+
+
+def _do_fine_paid(staff_id: int, fine_id: int):
+    if _desk_fine_paid is not None:
+        return _desk_fine_paid(staff_id, fine_id)
+    return pay_fine(fine_id)
 
 
 def _act(result):
@@ -140,11 +165,13 @@ def render_staff_dashboard(staff_user: dict):
     _apply_staff_polish()
     staff_id = staff_user["id"]
 
-    students = find_students()
+    all_users = get_all_users()
+    pending_users = get_pending_users()
     flagged = get_flagged_checkouts()
     unpaid_fines = get_unpaid_fines()
     all_loans = get_all_loans()
     active_borrows = [l for l in all_loans if l["status"] == "borrowed"]
+    names_by_code = {u.get("user_code"): u.get("full_name") for u in all_users if u.get("user_code")}
 
     st.markdown(
         f"""
@@ -167,20 +194,28 @@ def render_staff_dashboard(staff_user: dict):
     with m3:
         stat_card("Unpaid Fines", str(len(unpaid_fines)), "pink")
     with m4:
-        stat_card("Registered Students", str(len(students)), "amber")
+        stat_card("Registered Students", str(len(all_users)), "amber")
 
     nav_items = [
         ("active_loans", f"📖 Active Loans ({len(active_borrows)})"),
         ("reviews", f"🕒 Low-Confidence Review ({len(flagged)})"),
-        ("students", f"🎓 Students ({len(students)})"),
-        ("register", "➕ Register Student"),
-        ("cards", "🪪 Library Cards"),
-        ("fines", f"💳 Fines & Waivers ({len(unpaid_fines)})"),
-        ("reminders", "✉️ Reminders"),
-        ("records", "🗂️ Records & Audit Log"),
-        ("staff", "👥 Staff Accounts"),
-        ("settings", "⚙️ Settings & Fresh Reset"),
     ]
+    if _find_students is not None and _get_student_record is not None:
+        nav_items.append(("students", f"🎓 Students ({len(all_users)})"))
+    else:
+        nav_items.append(("approvals", f"✅ User Approvals ({len(pending_users)})"))
+    if _register_student is not None:
+        nav_items.append(("register", "➕ Register Student"))
+    nav_items.extend(
+        [
+            ("cards", "🪪 Library Cards"),
+            ("fines", f"💳 Fines & Waivers ({len(unpaid_fines)})"),
+            ("reminders", "✉️ Reminders"),
+            ("records", "🗂️ Records & Audit Log"),
+            ("staff", "👥 Staff Accounts"),
+            ("settings", "⚙️ Settings & Fresh Reset"),
+        ]
+    )
     nav_keys = [k for k, _ in nav_items]
     nav_labels = dict(nav_items)
 
@@ -197,11 +232,13 @@ def render_staff_dashboard(staff_user: dict):
         st.caption(f"Signed in as **{staff_user['full_name']}**")
 
     if section == "active_loans":
-        _render_active_loans(staff_id, active_borrows)
+        _render_active_loans(staff_id, active_borrows, names_by_code)
     elif section == "reviews":
         _render_flagged_reviews(staff_id, flagged)
     elif section == "students":
         render_student_records(staff_id)
+    elif section == "approvals":
+        _render_user_approvals(staff_id, pending_users)
     elif section == "register":
         render_register_student(staff_id)
     elif section == "cards":
@@ -211,7 +248,7 @@ def render_staff_dashboard(staff_user: dict):
     elif section == "reminders":
         _render_reminders(staff_id)
     elif section == "records":
-        _render_records_and_audit(all_loans)
+        _render_records_and_audit(all_users, all_loans)
     elif section == "staff":
         _render_staff_accounts(staff_id)
     elif section == "settings":
@@ -263,9 +300,44 @@ def _render_active_loans(staff_id: int, active_borrows: list, names_by_code: dic
             unsafe_allow_html=True,
         )
         if c_ret.button("Return", key=f"act_ret_{loan['id']}", type="primary", use_container_width=True):
-            _act(desk_return(staff_id, loan["copy_code"]))
+            _act(_do_return(staff_id, loan["copy_code"]))
         if c_ren.button("Renew", key=f"act_ren_{loan['id']}", use_container_width=True):
-            _act(desk_renew(staff_id, loan["id"]))
+            _act(_do_renew(staff_id, loan["id"]))
+
+
+# ---------- pending user approvals (fallback when branch uses self-registration) ----------
+def _render_user_approvals(staff_id: int, pending_users: list):
+    st.subheader("Pending Student Approvals")
+    if not pending_users:
+        st.success("No pending student registrations right now.")
+        return
+
+    for u in pending_users:
+        photo_col, info_col = st.columns([1, 4.5])
+        with photo_col:
+            if u.get("photo"):
+                st.image(u["photo"], width=110)
+            else:
+                st.caption("No photo")
+        with info_col:
+            st.markdown(
+                f"""
+                <div class="loan-card">
+                    <div class="loan-title">{html.escape(str(u['full_name']))} &nbsp;<code>{html.escape(str(u['user_code']))}</code></div>
+                    <div class="loan-meta">
+                        Email: {html.escape(str(u.get('email') or '—'))} • Phone: {html.escape(str(u.get('phone') or '—'))}<br>
+                        Address: {html.escape(str(u.get('address') or '—'))}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            c1, c2, _ = st.columns([1, 1, 3])
+            if c1.button("Approve", key=f"appr_{u['id']}", type="primary", use_container_width=True):
+                _act(update_user_approval(staff_id, u["id"], "approved"))
+            if c2.button("Reject", key=f"rej_u_{u['id']}", use_container_width=True):
+                _act(update_user_approval(staff_id, u["id"], "rejected"))
+        st.divider()
 
 
 # ---------- low-confidence reviews ----------
@@ -355,7 +427,7 @@ def _render_fines(staff_id: int, unpaid_fines: list):
             placeholder="e.g., First-time late return or system delay",
         )
         if c2.button("Mark Paid", key=f"paid_{f['id']}", type="primary", use_container_width=True):
-            _act(desk_fine_paid(staff_id, f["id"]))
+            _act(_do_fine_paid(staff_id, f["id"]))
         if c3.button("Waive Fine", key=f"waive_{f['id']}", use_container_width=True):
             _act(waive_fine(staff_id, f["id"], reason))
 
@@ -366,7 +438,7 @@ def _render_library_cards(staff_id: int):
     st.write("Print a card for each approved student. The QR code on it signs them in at the checkout kiosk.")
     approved = get_approved_users()
     if not approved:
-        st.info("No approved students yet. Register a student first.")
+        st.info("No approved students yet. Approve a registration first.")
         return
     people = {u["id"]: f"{u['full_name']} ({u['user_code']})" for u in approved}
     chosen = st.selectbox("Student", list(people), format_func=lambda i: people[i], key="card_user")
@@ -418,12 +490,11 @@ def _render_reminders(staff_id: int):
 
 
 # ---------- records & audit log ----------
-def _render_records_and_audit(all_loans: list):
+def _render_records_and_audit(all_users: list, all_loans: list):
     st.subheader("Records & Audit Log")
     t_users, t_loans, t_fines, t_audit = st.tabs(["Users", "Loans", "Fines", "Audit Log"])
     with t_users:
-        users = get_all_users()
-        st.dataframe(pd.DataFrame(users), width="stretch") if users else st.info("No registered users yet.")
+        st.dataframe(pd.DataFrame(all_users), width="stretch") if all_users else st.info("No registered users yet.")
     with t_loans:
         st.dataframe(pd.DataFrame(all_loans), width="stretch") if all_loans else st.info("No loan records yet.")
     with t_fines:
@@ -515,8 +586,11 @@ def _render_settings_and_reset(staff_id: int):
         _act(_reset_activity_data(staff_id, remove_demo_students=remove_demo))
 
 
-# ---------- register a student (staff only) ----------
+# ---------- register a student (staff only, when supported by db_helper) ----------
 def render_register_student(staff_id):
+    if _register_student is None or _get_student_record is None:
+        st.info("Student desk registration is not enabled on this branch.")
+        return
     st.subheader("Register a Student")
     st.write(
         "Students are registered here by library staff. The account is approved straight away and a "
@@ -541,7 +615,7 @@ def render_register_student(staff_id):
 
     if submitted:
         photo = snapshot or uploaded
-        ok, message, user_id = register_student(
+        ok, message, user_id = _register_student(
             staff_id, full_name, email, phone, address, photo.getvalue() if photo is not None else None
         )
         if ok:
@@ -553,7 +627,7 @@ def render_register_student(staff_id):
 
     new_id = st.session_state.get("last_registered")
     if new_id:
-        record = get_student_record(new_id)
+        record = _get_student_record(new_id)
         if record:
             st.markdown(f"#### Library ID card for {record['name']}")
             card = get_card_png(new_id)
@@ -570,11 +644,14 @@ def render_register_student(staff_id):
                 st.rerun()
 
 
-# ---------- student records ----------
+# ---------- student records (when supported by db_helper) ----------
 def render_student_records(staff_id):
+    if _find_students is None or _get_student_record is None:
+        st.info("Detailed student records view is not enabled on this branch.")
+        return
     st.subheader("Student Records")
     query = st.text_input("Search by name, Library ID, email or phone", key="student_search")
-    found = find_students(query)
+    found = _find_students(query)
     if not found:
         st.info("No students found." if query else "No students yet. Register one in Register Student.")
         return
@@ -583,7 +660,7 @@ def render_student_records(staff_id):
 
     people = {s["id"]: f"{s['name']} ({s['library_id']})" for s in found}
     chosen = st.selectbox("Open a student's record", list(people), format_func=lambda i: people[i], key="student_open")
-    record = get_student_record(chosen)
+    record = _get_student_record(chosen)
     if record is None:
         return
     st.divider()
@@ -636,11 +713,11 @@ def render_student_records(staff_id):
             f"**{loan['book_title']}** `{loan['copy_code']}` — borrowed {loan['borrowed_date']}, due **{loan['due_date']}**"
         )
         if b.button("Return", key=f"rec_ret_{loan['id']}"):
-            _act(desk_return(staff_id, loan["copy_code"]))
+            _act(_do_return(staff_id, loan["copy_code"]))
         if c.button("Renew", key=f"rec_ren_{loan['id']}"):
-            _act(desk_renew(staff_id, loan["id"]))
+            _act(_do_renew(staff_id, loan["id"]))
 
-    if record["status"] == "approved":
+    if record["status"] == "approved" and _desk_borrow is not None:
         with st.expander("Borrow a book for this student at the desk"):
             available = get_available_copies()
             if available:
@@ -648,7 +725,7 @@ def render_student_records(staff_id):
                     "Book copy", list(available), format_func=lambda c: available[c], key=f"rec_pick_{record['id']}"
                 )
                 if st.button("Lend this book", key=f"rec_lend_{record['id']}"):
-                    _act(desk_borrow(staff_id, record["id"], code))
+                    _act(_desk_borrow(staff_id, record["id"], code))
             else:
                 st.info("No copies are on the shelf right now.")
 
@@ -664,7 +741,7 @@ def render_student_records(staff_id):
         )
         if fine["status"] == "unpaid":
             if b.button("Mark paid", key=f"rec_paid_{fine['id']}"):
-                _act(desk_fine_paid(staff_id, fine["id"]))
+                _act(_do_fine_paid(staff_id, fine["id"]))
             reason = c.text_input(
                 "Waive reason", key=f"rec_wr_{fine['id']}", label_visibility="collapsed", placeholder="Reason to waive"
             )
