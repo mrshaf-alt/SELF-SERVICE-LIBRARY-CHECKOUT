@@ -209,7 +209,7 @@ def process(user_id, items, dry_run=False, db_path=None):
                 copy_row = conn.execute(
                     "SELECT c.status, l.user_id AS borrower_id, l.due_date "
                     "FROM copies c "
-                    "LEFT JOIN loans l ON l.copy_id = c.id AND l.status = 'borrowed' "
+                    "LEFT JOIN loans l ON l.copy_id = c.id AND l.return_date IS NULL "
                     "WHERE c.copy_code = ?",
                     (match["copy_code"],),
                 ).fetchone()
