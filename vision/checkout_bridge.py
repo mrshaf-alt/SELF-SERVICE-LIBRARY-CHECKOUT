@@ -45,13 +45,13 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 # ---------- catalogue matching (pure functions, easy to test) ----------
-def load_catalogue(db_path=None):
+def load_catalogue(db_path=None, include_all=False):
     """Copies that can be borrowed, with the text used to recognise them: title, author and edition
     (exactly as printed, e.g. "Third Edition", so covers that show it tell editions apart). The ISBN is
     kept apart: covers rarely show it, so it is used only as an exact match (see rank_catalogue)."""
     entries = []
     for row in db.get_books(db_path):
-        if row["copy_status"] != "available":
+        if not include_all and row["copy_status"] != "available":
             continue
         code = row["copy_code"]
         book_id = row["book_id"] if "book_id" in row.keys() else (code.split("-", 1)[0] if "-" in code else "")
@@ -201,6 +201,26 @@ def process(user_id, items, dry_run=False, db_path=None):
             continue
         keep = image_path and Path(image_path).exists() and match["confidence"] < threshold
         stored = keep_crop(image_path) if keep else None
+        if match["confidence"] >= threshold:
+            conn = db.get_connection(db_path)
+            try:
+                copy_row = conn.execute(
+                    "SELECT c.status, l.user_id AS borrower_id, l.due_date "
+                    "FROM copies c "
+                    "LEFT JOIN loans l ON l.copy_id = c.id AND l.return_date IS NULL "
+                    "WHERE c.copy_code = ?",
+                    (match["copy_code"],),
+                ).fetchone()
+            finally:
+                conn.close()
+            if copy_row is not None and copy_row["status"] != "available":
+                if copy_row["borrower_id"] == user_id:
+                    due = copy_row["due_date"] or "soon"
+                    msg = f"You have already borrowed this book (due {due}). Switch to Return books if you want to return it."
+                else:
+                    msg = "This book has already been borrowed by another student. Please see library staff."
+                results.append({"item": label, "status": "refused", "match": match, "message": msg})
+                continue
         ok, message, status = loans.checkout_from_match(user_id, match, image_path=stored, db_path=db_path)
         results.append({"item": label, "status": status, "match": match, "message": message})
     return results
