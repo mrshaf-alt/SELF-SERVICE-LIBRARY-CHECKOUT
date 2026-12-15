@@ -222,7 +222,7 @@ def process(user_id, items, dry_run=False, db_path=None):
                 results.append({"item": label, "status": "refused", "match": match, "message": msg})
                 continue
         ok, message, status = loans.checkout_from_match(user_id, match, image_path=stored, db_path=db_path)
-        results.append({"item": label, "status": status, "match": match, "message": message})
+        results.append({"item": label, "status": status, "match": match, "message": message, "crop_image": stored})
     return results
 
 
