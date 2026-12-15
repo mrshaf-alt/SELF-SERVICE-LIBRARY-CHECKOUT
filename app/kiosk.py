@@ -25,14 +25,10 @@ for folder in (APP_DIR, VISION_DIR):
         sys.path.insert(0, str(folder))
 
 from db_helper import (  # noqa: E402
-    borrow_copy, db, get_available_copies, get_loans_for_user, init_db, loans, return_copy,
+    borrow_copy, db, get_available_copies, get_loans_for_user, init_db, loans,
 )
 from library_card import read_card  # noqa: E402
-from ui_theme import apply_student_theme, status_badge  # noqa: E402
-
-st.set_page_config(page_title="Library Checkout Kiosk", page_icon="📚", layout="wide")
-apply_student_theme()
-init_db()
+from ui_theme import apply_student_theme  # noqa: E402
 
 
 def apply_kiosk_polish():
@@ -376,7 +372,6 @@ def render_catalogue(key_prefix: str):
         )
 
 
-apply_kiosk_polish()
 
 
 @st.cache_resource(show_spinner="Loading book recognition…")
@@ -402,288 +397,272 @@ def set_user(row):
     st.session_state.book_cam_on = False
 
 
-st.session_state.setdefault("kiosk_user", None)
-st.session_state.setdefault("card_cam_on", False)
-st.session_state.setdefault("book_cam_on", False)
-show_debug = str(st.query_params.get("debug", "")).lower() in ("1", "true", "yes")
+def render_kiosk():
+    apply_student_theme()
+    init_db()
+    apply_kiosk_polish()
 
-# ---------- step 1: identify the student (or browse catalogue) ----------
-if st.session_state.kiosk_user is None:
-    render_kiosk_header(1, "Scan your student library card to borrow, or browse what's on the shelf")
+    st.session_state.setdefault("kiosk_user", None)
+    st.session_state.setdefault("card_cam_on", False)
+    st.session_state.setdefault("book_cam_on", False)
+    show_debug = str(st.query_params.get("debug", "")).lower() in ("1", "true", "yes")
 
-    scan_tab, browse_tab = st.tabs(["🪪 Scan Library ID", "📚 Browse Catalogue"])
+    # ---------- step 1: identify the student (or browse catalogue) ----------
+    if st.session_state.kiosk_user is None:
+        render_kiosk_header(1, "Scan your student library card to borrow, or browse what's on the shelf")
 
-    with scan_tab:
-        cam_col, info_col = st.columns([1.35, 1], gap="large")
-        with cam_col:
-            if not st.session_state.card_cam_on:
-                st.markdown(
-                    """
-                    <div class="cam-standby">
-                        <div class="cam-standby-icon">📷</div>
-                        <div class="cam-standby-title">Camera is off</div>
-                        <div class="cam-standby-sub">Click below when you're ready to hold your library QR card under the camera.</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("📷 Open Camera to Scan ID", type="primary", use_container_width=True):
-                    st.session_state.card_cam_on = True
-                    st.rerun()
-            else:
-                card_photo = st.camera_input("Scan your library card QR code", key="card_cam")
-                if st.button("Turn off camera", key="close_card_cam"):
-                    st.session_state.card_cam_on = False
-                    st.rerun()
-                if card_photo is not None:
-                    token = read_card(card_photo.getvalue())
-                    user = db.get_user_by_qr(token) if token else None
-                    if token is None:
-                        st.error("No library card found in the photo. Hold the QR code closer, flat and in good light.")
-                    elif user is None:
-                        st.error(
-                            "This card is not active. It may have been replaced, or the account is not approved yet. "
-                            "Please see library staff."
-                        )
-                    else:
-                        set_user(user)
-                        st.rerun()
+        scan_tab, browse_tab = st.tabs(["🪪 Scan Library ID", "📚 Browse Catalogue"])
 
-        with info_col:
-            st.markdown(
-                """
-                <div class="kiosk-card">
-                    <h3>How self-checkout works</h3>
-                    <div class="guide-row">
-                        <span class="guide-num">1</span>
-                        <div class="guide-text"><strong>Verify your ID:</strong> Open the camera and hold your library card QR code underneath. No password needed.</div>
-                    </div>
-                    <div class="guide-row">
-                        <span class="guide-num">2</span>
-                        <div class="guide-text"><strong>Place your books:</strong> Lay one or more books flat under the camera with covers facing up.</div>
-                    </div>
-                    <div class="guide-row">
-                        <span class="guide-num">3</span>
-                        <div class="guide-text"><strong>Collect & go:</strong> Your loan is logged automatically with your due date.</div>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            with st.expander("Camera not working? Upload a card photo instead"):
-                card_file = st.file_uploader("Photo of the card (JPG or PNG)", type=["jpg", "jpeg", "png"], key="card_file")
-                if card_file is not None:
-                    token = read_card(card_file.getvalue())
-                    user = db.get_user_by_qr(token) if token else None
-                    if user is None:
-                        st.error("That photo does not show an active library card. Please see library staff.")
-                    else:
-                        set_user(user)
-                        st.rerun()
-            st.caption("No library card yet? Library staff register students and print cards at the desk.")
-
-    with browse_tab:
-        render_catalogue("step1")
-
-    st.stop()
-
-# ---------- step 2: books ----------
-user = db.get_user(st.session_state.kiosk_user)
-if user is None or user["status"] != "approved":
-    finish()
-    st.rerun()
-
-render_kiosk_header(2, "Scan your books to borrow, return a loan, or browse the library catalogue")
-
-on_loan_now = [loan for loan in get_loans_for_user(user["id"]) if loan["status"] == "borrowed"]
-owed = sum(f["amount"] for f in loans.get_fines(user_id=user["id"], status="unpaid"))
-next_due = min((l["due_date"] for l in on_loan_now), default="—")
-initials = "".join(part[0].upper() for part in str(user["full_name"]).split()[:2]) or "ST"
-
-strip_col, finish_col = st.columns([5.2, 1], vertical_alignment="center")
-with strip_col:
-    st.markdown(
-        f"""
-        <div class="student-strip">
-            <div class="student-meta">
-                <div class="student-avatar">{html.escape(initials)}</div>
-                <div>
-                    <div class="student-name">{html.escape(user['full_name'])}</div>
-                    <div class="student-id">Library ID: <strong>{html.escape(user['user_code'])}</strong></div>
-                </div>
-            </div>
-            <div class="mini-stats">
-                <div class="mini-stat">On loan<strong>{len(on_loan_now)}</strong></div>
-                <div class="mini-stat">Next due<strong>{html.escape(str(next_due))}</strong></div>
-                <div class="mini-stat">Fines<strong>NGN {owed:,.0f}</strong></div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-with finish_col:
-    if st.button("Finish", type="primary", use_container_width=True):
-        finish()
-        st.rerun()
-
-if owed:
-    st.warning("You have unpaid fines. Please pay at the library desk.")
-
-borrow_tab, return_tab, catalogue_tab = st.tabs(["📖 Borrow books", "↩️ Return books", "📚 Browse Catalogue"])
-
-if "flash" in st.session_state:
-    st.success(st.session_state.pop("flash"))
-
-with borrow_tab:
-    try:
-        pipeline, detector, matcher, kind, notes = recognition()
-    except Exception:  # a broken install must not stop people borrowing by the list
-        pipeline = detector = matcher = None
-        notes = []
-
-    if matcher is None:
-        st.warning("Book recognition is not set up on this kiosk yet. Choose your book from the list below.")
-    else:
-        left_col, right_col = st.columns([1.2, 1], gap="large")
-        with left_col:
-            books_photo = None
-            if not st.session_state.book_cam_on:
-                st.markdown(
-                    """
-                    <div class="cam-standby">
-                        <div class="cam-standby-icon">📖</div>
-                        <div class="cam-standby-title">Book camera is off</div>
-                        <div class="cam-standby-sub">Place your book(s) flat under the camera, then click below to capture.</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("📷 Open Camera to Scan Books", type="primary", use_container_width=True):
-                    st.session_state.book_cam_on = True
-                    st.rerun()
-            else:
-                books_photo = st.camera_input(
-                    "Place books flat under the camera (covers or spines facing up)",
-                    key="books_cam",
-                )
-                if st.button("Turn off camera", key="close_book_cam"):
-                    st.session_state.book_cam_on = False
-                    st.rerun()
-
-            with st.expander("…or upload a photo of the books"):
-                books_file = st.file_uploader(
-                    "Upload book photo (JPG or PNG)",
-                    type=["jpg", "jpeg", "png"],
-                    key="books_file",
-                )
-            active_photo = books_photo or books_file
-            if active_photo is not None:
-                if st.button("Check out these books", type="primary", use_container_width=True):
-                    with st.spinner("Detecting and matching your books…"):
-                        image = Image.open(active_photo).convert("RGB")
-                        started = time.monotonic()
-                        st.session_state.results = pipeline.checkout_photo(user["id"], image, detector, matcher)
-                        st.session_state.took = time.monotonic() - started
-                        st.session_state.book_cam_on = False
-                    st.rerun()
-
-        with right_col:
-            st.markdown("#### Checkout summary")
-            titles = {row["copy_code"]: row["title"] for row in db.get_books()}
-            status_meta = {
-                "borrowed": ("borrowed", "approved", "✅ Borrowed"),
-                "flagged": ("flagged", "pending", "🕒 Sent to staff"),
-                "refused": ("failed", "rejected", "⛔ Not borrowed"),
-                "no_text": ("failed", "rejected", "❓ Not recognised"),
-                "no_books": ("failed", "rejected", "❓ No books found"),
-            }
-            results = st.session_state.get("results")
-            if not results:
-                st.markdown(
-                    """
-                    <div class="empty-results">
-                        Open the camera on the left, take a photo of your book(s), and click
-                        <strong>Check out these books</strong>.<br><br>
-                        Matched titles and due dates will appear here.
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            else:
-                for r in results:
-                    code = (r.get("match") or {}).get("copy_code")
-                    title = titles.get(code, r["item"]) if r["status"] == "borrowed" else r["item"]
-                    card_cls, badge_cls, label = status_meta.get(r["status"], ("failed", "rejected", r["status"]))
-                    code_html = f" &nbsp;<code>{html.escape(code)}</code>" if (code and r["status"] == "borrowed") else ""
+        with scan_tab:
+            cam_col, info_col = st.columns([1.35, 1], gap="large")
+            with cam_col:
+                if not st.session_state.card_cam_on:
                     st.markdown(
-                        f"""
-                        <div class="result-card {card_cls}">
-                            <div class="result-top">
-                                <span class="result-title">{html.escape(str(title))}{code_html}</span>
-                                <span class="badge badge-{badge_cls}">{html.escape(label)}</span>
-                            </div>
-                            <p class="result-detail">{html.escape(str(r['message']))}</p>
+                        """
+                        <div class="cam-standby">
+                            <div class="cam-standby-icon">📷</div>
+                            <div class="cam-standby-title">Camera is off</div>
+                            <div class="cam-standby-sub">Click below when you're ready to hold your library QR card under the camera.</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
-                if st.session_state.get("took") is not None:
-                    st.caption(f"Checked {len(results)} book(s) in {st.session_state.took:.1f}s.")
-                if any(r["status"] == "flagged" for r in results):
-                    st.info("Staff will confirm any book marked 'Sent to staff'. Please check with library staff before leaving.")
-                if any(r["status"] in ("no_text", "no_books", "refused") for r in results):
-                    st.caption("Try better lighting, retake the photo, or pick the book from the list below.")
+                    if st.button("📷 Open Camera to Scan ID", type="primary", use_container_width=True):
+                        st.session_state.card_cam_on = True
+                        st.rerun()
+                else:
+                    card_photo = st.camera_input("Scan your library card QR code", key="card_cam")
+                    if st.button("Turn off camera", key="close_card_cam"):
+                        st.session_state.card_cam_on = False
+                        st.rerun()
+                    if card_photo is not None:
+                        token = read_card(card_photo.getvalue())
+                        user = db.get_user_by_qr(token) if token else None
+                        if token is None:
+                            st.error("No library card found in the photo. Hold the QR code closer, flat and in good light.")
+                        elif user is None:
+                            st.error(
+                                "This card is not active. It may have been replaced, or the account is not approved yet. "
+                                "Please see library staff."
+                            )
+                        else:
+                            set_user(user)
+                            st.rerun()
 
-    with st.expander("Choose a book from the list" if matcher else "Borrow by copy code", expanded=matcher is None):
-        available = get_available_copies()
-        if available:
-            with st.form("manual_borrow"):
-                code = st.selectbox(
-                    "Copy code on the book's sticker",
-                    list(available),
-                    format_func=lambda c: available[c],
+            with info_col:
+                st.markdown(
+                    """
+                    <div class="kiosk-card">
+                        <h3>How self-checkout works</h3>
+                        <div class="guide-row">
+                            <span class="guide-num">1</span>
+                            <div class="guide-text"><strong>Verify your ID:</strong> Open the camera and hold your library card QR code underneath. No password needed.</div>
+                        </div>
+                        <div class="guide-row">
+                            <span class="guide-num">2</span>
+                            <div class="guide-text"><strong>Place your books:</strong> Lay one or more books flat under the camera with covers facing up.</div>
+                        </div>
+                        <div class="guide-row">
+                            <span class="guide-num">3</span>
+                            <div class="guide-text"><strong>Collect & go:</strong> Your loan is logged automatically with your due date.</div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
-                if st.form_submit_button("Borrow this book"):
-                    ok, message = borrow_copy(user["id"], code)
-                    (st.success if ok else st.error)(message)
-        else:
-            st.info("No copies are on the shelf right now.")
+                with st.expander("Camera not working? Upload a card photo instead"):
+                    card_file = st.file_uploader("Photo of the card (JPG or PNG)", type=["jpg", "jpeg", "png"], key="card_file")
+                    if card_file is not None:
+                        token = read_card(card_file.getvalue())
+                        user = db.get_user_by_qr(token) if token else None
+                        if user is None:
+                            st.error("That photo does not show an active library card. Please see library staff.")
+                        else:
+                            set_user(user)
+                            st.rerun()
+                st.caption("No library card yet? Library staff register students and print cards at the desk.")
 
-with return_tab:
-    on_loan = [loan for loan in get_loans_for_user(user["id"]) if loan["status"] == "borrowed"]
-    if not on_loan:
-        st.info("You have no books to return.")
-    for loan in on_loan:
-        col_a, col_b = st.columns([4.5, 1], vertical_alignment="center")
-        col_a.markdown(
+        with browse_tab:
+            render_catalogue("step1")
+
+        return
+
+    # ---------- step 2: books ----------
+    user = db.get_user(st.session_state.kiosk_user)
+    if user is None or user["status"] != "approved":
+        finish()
+        st.rerun()
+
+    render_kiosk_header(2, "Scan your books to borrow, or browse the library catalogue")
+
+    on_loan_now = [loan for loan in get_loans_for_user(user["id"]) if loan["status"] == "borrowed"]
+    owed = sum(f["amount"] for f in loans.get_fines(user_id=user["id"], status="unpaid"))
+    next_due = min((l["due_date"] for l in on_loan_now), default="—")
+    initials = "".join(part[0].upper() for part in str(user["full_name"]).split()[:2]) or "ST"
+
+    strip_col, finish_col = st.columns([5.2, 1], vertical_alignment="center")
+    with strip_col:
+        st.markdown(
             f"""
-            <div class="item-card">
-                <strong>{html.escape(loan['book_title'])}</strong> &nbsp;<code>{html.escape(loan['copy_code'])}</code>
-                &nbsp; {status_badge('borrowed')}<br>
-                <small>Due {html.escape(str(loan['due_date']))}</small>
+            <div class="student-strip">
+                <div class="student-meta">
+                    <div class="student-avatar">{html.escape(initials)}</div>
+                    <div>
+                        <div class="student-name">{html.escape(user['full_name'])}</div>
+                        <div class="student-id">Library ID: <strong>{html.escape(user['user_code'])}</strong></div>
+                    </div>
+                </div>
+                <div class="mini-stats">
+                    <div class="mini-stat">On loan<strong>{len(on_loan_now)}</strong></div>
+                    <div class="mini-stat">Next due<strong>{html.escape(str(next_due))}</strong></div>
+                    <div class="mini-stat">Fines<strong>NGN {owed:,.0f}</strong></div>
+                </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        if col_b.button("Return", key=f"kret_{loan['id']}", use_container_width=True):
-            ok, message = return_copy(loan["copy_code"])
-            if ok:
-                st.session_state.flash = f"Returned {loan['book_title']}. {message}"
-                st.rerun()
-            st.error(message)
-    fines = [f for f in loans.get_fines(user_id=user["id"], status="unpaid")]
-    if fines:
-        total = sum(f["amount"] for f in fines)
-        st.warning(f"You have unpaid fines of NGN {total:,.0f}. Please pay at the library desk.")
+    with finish_col:
+        if st.button("Finish", type="primary", use_container_width=True):
+            finish()
+            st.rerun()
 
-with catalogue_tab:
-    render_catalogue("step2")
+    if owed:
+        st.warning("You have unpaid fines. Please pay at the library desk.")
 
-if show_debug:
-    with st.expander("Kiosk setup (debug)", expanded=True):
+    st.caption("Need to return a borrowed book? Please hand it to library staff at the desk.")
+    borrow_tab, catalogue_tab = st.tabs(["📖 Borrow books", "📚 Browse Catalogue"])
+
+    if "flash" in st.session_state:
+        st.success(st.session_state.pop("flash"))
+
+    with borrow_tab:
         try:
-            _, detector, matcher, kind, notes = recognition()
-            for note in notes:
-                st.write("•", note)
-        except Exception as error:
-            st.write("Book recognition could not load:", error)
+            pipeline, detector, matcher, kind, notes = recognition()
+        except Exception:  # a broken install must not stop people borrowing by the list
+            pipeline = detector = matcher = None
+            notes = []
+
+        if matcher is None:
+            st.warning("Book recognition is not set up on this kiosk yet. Choose your book from the list below.")
+        else:
+            left_col, right_col = st.columns([1.2, 1], gap="large")
+            with left_col:
+                books_photo = None
+                if not st.session_state.book_cam_on:
+                    st.markdown(
+                        """
+                        <div class="cam-standby">
+                            <div class="cam-standby-icon">📖</div>
+                            <div class="cam-standby-title">Book camera is off</div>
+                            <div class="cam-standby-sub">Place your book(s) flat under the camera, then click below to capture.</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    if st.button("📷 Open Camera to Scan Books", type="primary", use_container_width=True):
+                        st.session_state.book_cam_on = True
+                        st.rerun()
+                else:
+                    books_photo = st.camera_input(
+                        "Place books flat under the camera (covers or spines facing up)",
+                        key="books_cam",
+                    )
+                    if st.button("Turn off camera", key="close_book_cam"):
+                        st.session_state.book_cam_on = False
+                        st.rerun()
+
+                with st.expander("…or upload a photo of the books"):
+                    books_file = st.file_uploader(
+                        "Upload book photo (JPG or PNG)",
+                        type=["jpg", "jpeg", "png"],
+                        key="books_file",
+                    )
+                active_photo = books_photo or books_file
+                if active_photo is not None:
+                    if st.button("Check out these books", type="primary", use_container_width=True):
+                        with st.spinner("Detecting and matching your books…"):
+                            image = Image.open(active_photo).convert("RGB")
+                            started = time.monotonic()
+                            st.session_state.results = pipeline.checkout_photo(user["id"], image, detector, matcher)
+                            st.session_state.took = time.monotonic() - started
+                            st.session_state.book_cam_on = False
+                        st.rerun()
+
+            with right_col:
+                st.markdown("#### Checkout summary")
+                titles = {row["copy_code"]: row["title"] for row in db.get_books()}
+                status_meta = {
+                    "borrowed": ("borrowed", "approved", "✅ Borrowed"),
+                    "flagged": ("flagged", "pending", "🕒 Sent to staff"),
+                    "refused": ("failed", "rejected", "⛔ Not borrowed"),
+                    "no_text": ("failed", "rejected", "❓ Not recognised"),
+                    "no_books": ("failed", "rejected", "❓ No books found"),
+                }
+                results = st.session_state.get("results")
+                if not results:
+                    st.markdown(
+                        """
+                        <div class="empty-results">
+                            Open the camera on the left, take a photo of your book(s), and click
+                            <strong>Check out these books</strong>.<br><br>
+                            Matched titles and due dates will appear here.
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    for r in results:
+                        code = (r.get("match") or {}).get("copy_code")
+                        title = titles.get(code, r["item"]) if r["status"] == "borrowed" else r["item"]
+                        card_cls, badge_cls, label = status_meta.get(r["status"], ("failed", "rejected", r["status"]))
+                        code_html = f" &nbsp;<code>{html.escape(code)}</code>" if (code and r["status"] == "borrowed") else ""
+                        st.markdown(
+                            f"""
+                            <div class="result-card {card_cls}">
+                                <div class="result-top">
+                                    <span class="result-title">{html.escape(str(title))}{code_html}</span>
+                                    <span class="badge badge-{badge_cls}">{html.escape(label)}</span>
+                                </div>
+                                <p class="result-detail">{html.escape(str(r['message']))}</p>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    if st.session_state.get("took") is not None:
+                        st.caption(f"Checked {len(results)} book(s) in {st.session_state.took:.1f}s.")
+                    if any(r["status"] == "flagged" for r in results):
+                        st.info("Staff will confirm any book marked 'Sent to staff'. Please check with library staff before leaving.")
+                    if any(r["status"] in ("no_text", "no_books", "refused") for r in results):
+                        st.caption("Try better lighting, retake the photo, or pick the book from the list below.")
+
+        with st.expander("Choose a book from the list" if matcher else "Borrow by copy code", expanded=matcher is None):
+            available = get_available_copies()
+            if available:
+                with st.form("manual_borrow"):
+                    code = st.selectbox(
+                        "Copy code on the book's sticker",
+                        list(available),
+                        format_func=lambda c: available[c],
+                    )
+                    if st.form_submit_button("Borrow this book"):
+                        ok, message = borrow_copy(user["id"], code)
+                        (st.success if ok else st.error)(message)
+            else:
+                st.info("No copies are on the shelf right now.")
+
+    with catalogue_tab:
+        render_catalogue("step2")
+
+    if show_debug:
+        with st.expander("Kiosk setup (debug)", expanded=True):
+            try:
+                _, detector, matcher, kind, notes = recognition()
+                for note in notes:
+                    st.write("•", note)
+            except Exception as error:
+                st.write("Book recognition could not load:", error)
+
+
+if __name__ == "__main__":
+    st.set_page_config(page_title="Library Checkout Kiosk", page_icon="📚", layout="wide")
+    render_kiosk()
