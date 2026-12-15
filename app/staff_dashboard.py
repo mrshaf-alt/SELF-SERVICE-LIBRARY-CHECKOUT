@@ -946,8 +946,8 @@ def _remove_catalogue_copy(staff_id: int, copy_code: str) -> tuple[bool, str]:
             conn.execute(f"DELETE FROM fines WHERE loan_id IN ({placeholders})", loan_ids)
             conn.execute("DELETE FROM loans WHERE copy_id = ?", (row["copy_pk"],))
         conn.execute(
-            "DELETE FROM flagged_checkouts WHERE resolved_copy_id = ? OR candidate_copy_id = ?",
-            (row["copy_pk"], row["copy_pk"]),
+            "DELETE FROM flagged_checkouts WHERE confirmed_copy_code = ? OR guess_1 = ?",
+            (copy_code, copy_code),
         )
         conn.execute("DELETE FROM copies WHERE id = ?", (row["copy_pk"],))
 
