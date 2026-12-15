@@ -441,6 +441,54 @@ def set_user(row):
     st.session_state.book_cam_on = False
 
 
+def _sync_flagged_results(user_id: int, results: list) -> list:
+    """Refresh any 'flagged' items in session results against live flagged_checkouts status in SQLite."""
+    if not results or not any(r.get("status") == "flagged" for r in results):
+        return results
+    conn = db.get_connection()
+    try:
+        updated = []
+        for r in results:
+            if r.get("status") != "flagged":
+                updated.append(r)
+                continue
+            crop = r.get("crop_image")
+            if crop:
+                row = conn.execute(
+                    "SELECT status, confirmed_copy_code FROM flagged_checkouts "
+                    "WHERE user_id = ? AND image_path = ? ORDER BY id DESC LIMIT 1",
+                    (user_id, crop),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT status, confirmed_copy_code FROM flagged_checkouts "
+                    "WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+            if row is None or row["status"] == "pending_review":
+                updated.append(r)
+                continue
+            item = dict(r)
+            if row["status"] == "confirmed":
+                code = row["confirmed_copy_code"]
+                due_row = conn.execute(
+                    "SELECT l.due_date FROM loans l JOIN copies c ON c.id = l.copy_id "
+                    "WHERE l.user_id = ? AND c.copy_code = ? ORDER BY l.id DESC LIMIT 1",
+                    (user_id, code),
+                ).fetchone()
+                due_txt = f" Due {due_row['due_date']}." if due_row and due_row["due_date"] else ""
+                item["status"] = "borrowed"
+                item["match"] = dict(item.get("match") or {}, copy_code=code)
+                item["message"] = f"Approved by library staff — loan recorded.{due_txt}"
+            elif row["status"] == "rejected":
+                item["status"] = "refused"
+                item["message"] = "Reviewed and dismissed by library staff."
+            updated.append(item)
+        return updated
+    finally:
+        conn.close()
+
+
 def render_kiosk():
     apply_student_theme()
     init_db()
@@ -651,6 +699,9 @@ def render_kiosk():
                     "no_books": ("failed", "rejected", "❓ No books found"),
                 }
                 results = st.session_state.get("results")
+                if results:
+                    results = _sync_flagged_results(user["id"], results)
+                    st.session_state.results = results
                 if not results:
                     st.markdown(
                         """
