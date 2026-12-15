@@ -76,7 +76,7 @@ def _apply_staff_polish():
         """
         <style>
         .block-container {
-            padding-top: 1.3rem !important;
+            padding-top: 2.6rem !important;
             padding-bottom: 2rem !important;
             max-width: 1220px;
         }
