@@ -1,4 +1,8 @@
+import csv
 import html
+import re
+import sys
+from pathlib import Path
 import pandas as pd
 import streamlit as st
 import db_helper
@@ -170,6 +174,7 @@ def render_staff_dashboard(staff_user: dict):
     flagged = get_flagged_checkouts()
     unpaid_fines = get_unpaid_fines()
     all_loans = get_all_loans()
+    all_books = db.get_books()
     active_borrows = [l for l in all_loans if l["status"] == "borrowed"]
     names_by_code = {u.get("user_code"): u.get("full_name") for u in all_users if u.get("user_code")}
 
@@ -199,6 +204,7 @@ def render_staff_dashboard(staff_user: dict):
     nav_items = [
         ("active_loans", f"📖 Active Loans ({len(active_borrows)})"),
         ("reviews", f"🕒 Low-Confidence Review ({len(flagged)})"),
+        ("catalogue", f"📚 Catalogue & Add Book ({len(all_books)})"),
     ]
     if _find_students is not None and _get_student_record is not None:
         nav_items.append(("students", f"🎓 Students ({len(all_users)})"))
@@ -235,6 +241,8 @@ def render_staff_dashboard(staff_user: dict):
         _render_active_loans(staff_id, active_borrows, names_by_code)
     elif section == "reviews":
         _render_flagged_reviews(staff_id, flagged)
+    elif section == "catalogue":
+        _render_catalogue_manager(staff_id, all_books)
     elif section == "students":
         render_student_records(staff_id)
     elif section == "approvals":
@@ -762,3 +770,224 @@ def render_student_records(staff_id):
     st.caption("Every registration, card, borrow, return, renewal and fine for this student, and who did it.")
     if record["history"]:
         st.dataframe(pd.DataFrame(record["history"]), width="stretch", hide_index=True)
+
+
+# ---------- catalogue & add new book ----------
+def _next_book_ids(all_books: list) -> tuple[str, str]:
+    """Suggest the next unused BK### book_id and BK###-A copy_code."""
+    max_num = 0
+    for row in all_books:
+        m = re.match(r"^BK(\d+)$", str(row["book_id"] or "").upper())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    next_id = f"BK{max_num + 1:03d}"
+    return next_id, f"{next_id}-A"
+
+
+def _append_clip_cover(copy_code: str, cover_path: Path) -> str:
+    """If CLIP + matcher_index.npz exist, append this cover embedding to the live index."""
+    repo_root = Path(__file__).resolve().parents[1]
+    vision_dir = repo_root / "vision"
+    index_path = vision_dir / "matcher_index.npz"
+    if not index_path.is_file():
+        return "Cover photo saved (no CLIP index found yet — OCR & barcode matching will still work)."
+    try:
+        import numpy as np
+
+        if str(vision_dir) not in sys.path:
+            sys.path.insert(0, str(vision_dir))
+        import matcher as fusion
+
+        embedder = fusion.ClipEmbedder()
+        vec = embedder.embed(cover_path).astype(np.float32)
+        if vec.ndim == 1:
+            vec = vec[None, :]
+        with np.load(index_path, allow_pickle=False) as data:
+            model_name = str(data["model"])
+            if model_name != embedder.name:
+                return f"Cover photo saved, but CLIP index uses {model_name} (rebuild index to add CLIP embedding)."
+            embeddings = np.vstack([data["embeddings"], vec])
+            codes = np.concatenate([data["codes"], np.array([copy_code])])
+            paths = np.concatenate([data["paths"], np.array([str(cover_path)])])
+        np.savez_compressed(index_path, model=model_name, embeddings=embeddings, codes=codes, paths=paths)
+        return "Cover photo indexed into CLIP matcher_index.npz (visual + OCR matching ready)."
+    except Exception as exc:
+        return f"Cover photo saved (CLIP auto-index skipped: {exc}; OCR & barcode matching still work)."
+
+
+def _add_catalogue_book(
+    staff_id: int,
+    book_id: str,
+    copy_code: str,
+    title: str,
+    author: str = "",
+    edition: str = "",
+    isbn: str = "",
+    shelf: str = "",
+    cover_bytes: bytes | None = None,
+) -> tuple[bool, str]:
+    """Insert a new book/copy into SQLite, sync data/catalogue.csv, and optionally index its cover photo."""
+    book_id = re.sub(r"\s+", "", book_id or "").upper()
+    copy_code = re.sub(r"\s+", "", copy_code or "").upper()
+    title = re.sub(r"\s+", " ", title or "").strip()
+    author = re.sub(r"\s+", " ", author or "").strip()
+    edition = re.sub(r"\s+", " ", edition or "").strip()
+    isbn_clean = re.sub(r"[\s-]", "", isbn or "").upper()
+    shelf = re.sub(r"\s+", " ", shelf or "").strip()
+
+    if not title:
+        return False, "Please enter a book title."
+    if not book_id:
+        return False, "Please enter a Book ID (e.g. BK031)."
+    if not copy_code:
+        copy_code = f"{book_id}-A"
+    if not copy_code.startswith(book_id + "-"):
+        return False, f"Copy code must start with {book_id}- (e.g. {book_id}-A)."
+
+    conn = db.get_connection()
+    try:
+        existing_copy = conn.execute("SELECT id FROM copies WHERE copy_code = ?", (copy_code,)).fetchone()
+        if existing_copy is not None:
+            return False, f"Copy code {copy_code} already exists in the catalogue."
+
+        book_row = conn.execute("SELECT id FROM books WHERE book_id = ?", (book_id,)).fetchone()
+        if book_row is None:
+            book_pk = conn.execute(
+                "INSERT INTO books (book_id, title, author, edition, isbn, shelf) VALUES (?, ?, ?, ?, ?, ?)",
+                (book_id, title, author, edition or None, isbn_clean, shelf),
+            ).lastrowid
+        else:
+            book_pk = book_row["id"]
+
+        conn.execute(
+            "INSERT INTO copies (book_id, copy_code, status) VALUES (?, ?, 'available')",
+            (book_pk, copy_code),
+        )
+        db.write_audit(conn, staff_id, "add_book", copy_code, f"{title} ({author or 'no author'})")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Keep data/catalogue.csv in sync when present
+    repo_root = Path(__file__).resolve().parents[1]
+    csv_path = repo_root / "data" / "catalogue.csv"
+    if csv_path.is_file():
+        try:
+            with open(csv_path, encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                fieldnames = reader.fieldnames or [
+                    "book_id", "copy_code", "title", "author", "edition", "isbn", "shelf", "status"
+                ]
+                already = any((r.get("copy_code") or "").strip().upper() == copy_code for r in reader)
+            if not already:
+                row_data = {
+                    "book_id": book_id,
+                    "copy_code": copy_code,
+                    "title": title,
+                    "author": author,
+                    "edition": edition,
+                    "isbn": isbn_clean,
+                    "shelf": shelf,
+                    "status": "Available",
+                }
+                with open(csv_path, "a", encoding="utf-8", newline="") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=fieldnames)
+                    writer.writerow({k: row_data.get(k, "") for k in fieldnames})
+        except Exception:
+            pass
+
+    note = ""
+    if cover_bytes:
+        ref_dir = repo_root / "data" / "reference_covers"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        cover_path = ref_dir / f"{copy_code}_front.jpg"
+        try:
+            from PIL import Image
+            import io
+
+            Image.open(io.BytesIO(cover_bytes)).convert("RGB").save(cover_path, format="JPEG", quality=92)
+            note = " " + _append_clip_cover(copy_code, cover_path)
+        except Exception as exc:
+            note = f" (Could not save cover photo: {exc})"
+
+    return True, f"Added {copy_code} — {title} to the live catalogue.{note}"
+
+
+def _render_catalogue_manager(staff_id: int, all_books: list):
+    st.subheader("Catalogue & Add New Book")
+    st.caption(
+        "Add a book directly to SQLite (and data/catalogue.csv) with zero model retraining. "
+        "Upload an optional cover photo if you want CLIP visual matching in addition to OCR & barcode."
+    )
+
+    suggested_book_id, suggested_copy_code = _next_book_ids(all_books)
+
+    with st.form("add_book_form", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        title = c1.text_input("Book Title *", placeholder="e.g. Deep Learning with Python")
+        author = c2.text_input("Author", placeholder="e.g. François Chollet")
+
+        c3, c4, c5 = st.columns(3)
+        book_id = c3.text_input("Book ID *", value=suggested_book_id)
+        copy_code = c4.text_input("Copy Code *", value=suggested_copy_code)
+        shelf = c5.text_input("Shelf", placeholder="e.g. Shelf 4")
+
+        c6, c7 = st.columns(2)
+        isbn = c6.text_input("ISBN (optional)", placeholder="e.g. 9781617296864")
+        edition = c7.text_input("Edition (optional)", placeholder="e.g. 2nd Edition")
+
+        cover_upload = st.file_uploader(
+            "Optional front cover photo (JPG / PNG — improves dim-light CLIP matching)",
+            type=["jpg", "jpeg", "png"],
+        )
+
+        submitted = st.form_submit_button("Add Book to Catalogue", type="primary")
+        if submitted:
+            cover_bytes = cover_upload.getvalue() if cover_upload is not None else None
+            ok, msg = _add_catalogue_book(
+                staff_id=staff_id,
+                book_id=book_id,
+                copy_code=copy_code,
+                title=title,
+                author=author,
+                edition=edition,
+                isbn=isbn,
+                shelf=shelf,
+                cover_bytes=cover_bytes,
+            )
+            if ok:
+                st.cache_resource.clear()
+                st.session_state["staff_notice"] = (
+                    "success",
+                    msg + " Reload the Kiosk tab if it is open in another window so the scanner picks up the new title.",
+                )
+                st.rerun()
+            else:
+                st.error(msg)
+
+    st.divider()
+    st.markdown(f"#### Current Catalogue ({len(all_books)} copies)")
+    search = st.text_input("Search catalogue", placeholder="Filter by title, author, copy code, or ISBN…", key="cat_search")
+    rows = [
+        {
+            "Copy Code": r["copy_code"],
+            "Book ID": r["book_id"],
+            "Title": r["title"],
+            "Author": r["author"] or "",
+            "ISBN": r["isbn"] or "",
+            "Shelf": r["shelf"] or "",
+            "Status": r["copy_status"],
+        }
+        for r in all_books
+    ]
+    if search.strip():
+        q = search.strip().lower()
+        rows = [
+            r for r in rows
+            if q in r["Title"].lower()
+            or q in r["Author"].lower()
+            or q in r["Copy Code"].lower()
+            or q in r["ISBN"].lower()
+        ]
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
