@@ -355,7 +355,7 @@ def render_catalogue(key_prefix: str):
         st_val = (r["copy_status"] or "unknown").lower()
         if st_val == "available":
             badge_html = '<span class="badge badge-available">AVAILABLE</span>'
-        elif st_val in ("borrowed", "checked_out"):
+        elif st_val in ("on_loan", "borrowed", "checked_out"):
             badge_html = '<span class="badge badge-borrowed">BORROWED</span>'
         else:
             badge_html = f'<span class="badge badge-other">{html.escape(st_val.upper())}</span>'
