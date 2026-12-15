@@ -114,4 +114,4 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('max_fine', '2000'),
     ('max_renewals', '2'),
     ('max_loans', '5'),                          -- books one student may hold at once
-    ('match_threshold', '0.80');                 -- vision confidence needed to log a loan without review
+    ('match_threshold', '0.70');                  -- vision confidence needed to log a loan without review
