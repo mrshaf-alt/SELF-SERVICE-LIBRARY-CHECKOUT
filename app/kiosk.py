@@ -630,7 +630,7 @@ with borrow_tab:
                 if st.session_state.get("took") is not None:
                     st.caption(f"Checked {len(results)} book(s) in {st.session_state.took:.1f}s.")
                 if any(r["status"] == "flagged" for r in results):
-                    st.info("Staff will confirm any book marked 'Sent to staff'. You can still take it with you.")
+                    st.info("Staff will confirm any book marked 'Sent to staff'. Please check with library staff before leaving.")
                 if any(r["status"] in ("no_text", "no_books", "refused") for r in results):
                     st.caption("Try better lighting, retake the photo, or pick the book from the list below.")
 
