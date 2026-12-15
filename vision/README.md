@@ -111,3 +111,9 @@ python .\vision\evaluate.py run C:\path\to\test-photos --answers answers.csv
 
 It reports books found, top-1 and top-3 accuracy, how many books would be lent automatically, sent to staff, or **lent as the wrong book**, and lists every failure. Results go to `vision/evaluation/<date-time>/` (`summary.md` is the table for the report). Add `--matcher ocr` to compare OCR with the image matcher, and `--one-book-per-photo` to test matching alone on single-book photos. Nothing is borrowed during an evaluation. Tests: `python vision/test_evaluate.py`.
 
+## Speed on an ordinary laptop
+
+- **OCR** (`fast_ocr.py`, used by the kiosk, the checkout bridge and the fusion matcher) reads the most likely direction first (sideways for a standing spine, upright for a cover) and stops once a reading is clear, instead of four full passes per book. Large crops are shrunk first, and no new direction is started after 8 seconds on one book. The kiosk shows how long each checkout took.
+- **Live detector**: runs the detector on every 3rd frame at 480 px and keeps drawing the last boxes in between; it uses the newest detector in `weights/`. On a slow laptop: `python vision/live_book_detector.py --camera 1 --every 4 --imgsz 416`.
+- Put `book_detector_v6_best.pt` in `weights/` to use the newest detector everywhere.
+

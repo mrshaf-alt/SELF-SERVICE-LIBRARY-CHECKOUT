@@ -41,14 +41,18 @@ def borrow_book(user_id, copy_code, confirmed_by=None, today=None, db_path=None)
             "VALUES (?, ?, ?, ?, ?)",
             (user_id, copy["id"], str(today), str(due_date), confirmed_by))
         connection.execute("UPDATE copies SET status = 'on_loan' WHERE id = ?", (copy["id"],))
+        where = "at the desk" if confirmed_by else "self-service with library card"
+        write_audit(connection, confirmed_by, "borrow", f"user:{user_id}",
+                    f"{copy_code}, due {due_date}, {where}")
         connection.commit()
         return True, f"Borrowed. Due on {due_date}.", due_date
     finally:
         connection.close()
 
 
-def return_book(copy_code, today=None, db_path=None):
-    """Close the open loan for a copy and create a fine if it is late. Returns (success, message, fine)."""
+def return_book(copy_code, today=None, db_path=None, staff_id=None):
+    """Close the open loan for a copy and create a fine if it is late. Returns (success, message, fine).
+    staff_id is the staff member who took the book back at the desk (None at the kiosk)."""
     today = today or date.today()
     connection = get_connection(db_path)
     try:
@@ -72,6 +76,9 @@ def return_book(copy_code, today=None, db_path=None):
             connection.execute(
                 "INSERT INTO fines (loan_id, days_overdue, amount) VALUES (?, ?, ?)",
                 (loan["id"], days_overdue, fine))
+        details = f"{copy_code}, " + ("on time" if fine == 0 else f"{days_overdue} days late, fine NGN {fine:.0f}")
+        write_audit(connection, staff_id, "return", f"user:{loan['user_id']}",
+                    details + (", at the desk" if staff_id else ", self-service"))
         connection.commit()
         message = "Returned on time." if fine == 0 else f"Returned {days_overdue} days late. Fine: {fine:.0f}."
         return True, message, fine
@@ -79,7 +86,7 @@ def return_book(copy_code, today=None, db_path=None):
         connection.close()
 
 
-def renew_loan(loan_id, today=None, db_path=None):
+def renew_loan(loan_id, today=None, db_path=None, staff_id=None):
     """Extend a loan by one loan period. Not allowed when overdue or past the renewal limit."""
     today = today or date.today()
     connection = get_connection(db_path)
@@ -94,10 +101,17 @@ def renew_loan(loan_id, today=None, db_path=None):
         new_due = date.fromisoformat(loan["due_date"]) + timedelta(days=int(get_setting("loan_days", db_path)))
         connection.execute("UPDATE loans SET due_date = ?, renewals = renewals + 1 WHERE id = ?",
                            (str(new_due), loan_id))
+        write_audit(connection, staff_id, "renew", f"user:{loan['user_id']}", f"loan {loan_id}, new due date {new_due}")
         connection.commit()
         return True, f"Renewed. New due date {new_due}.", new_due
     finally:
         connection.close()
+
+
+def _fine_owner(connection, fine_id):
+    row = connection.execute("SELECT loans.user_id FROM fines JOIN loans ON loans.id = fines.loan_id "
+                             "WHERE fines.id = ?", (fine_id,)).fetchone()
+    return row["user_id"] if row else "?"
 
 
 def waive_fine(staff_id, fine_id, reason, db_path=None):
@@ -108,7 +122,8 @@ def waive_fine(staff_id, fine_id, reason, db_path=None):
     connection.execute(
         "UPDATE fines SET status = 'waived', waived_by = ?, waive_reason = ? WHERE id = ?",
         (staff_id, reason, fine_id))
-    write_audit(connection, staff_id, "waive_fine", f"fine:{fine_id}", reason)
+    write_audit(connection, staff_id, "waive_fine", f"user:{_fine_owner(connection, fine_id)}",
+                f"fine {fine_id}: {reason}")
     connection.commit()
     connection.close()
     return True, "Fine waived."
@@ -167,7 +182,8 @@ def record_fine_payment(fine_id, staff_id=None, db_path=None):
         if fine["status"] != "unpaid":
             return False, f"This fine is already {fine['status']}."
         connection.execute("UPDATE fines SET status = 'paid' WHERE id = ?", (fine_id,))
-        write_audit(connection, staff_id, "fine_paid", f"fine:{fine_id}", f"{fine['amount']:.0f}")
+        write_audit(connection, staff_id, "fine_paid", f"user:{_fine_owner(connection, fine_id)}",
+                    f"fine {fine_id}, NGN {fine['amount']:.0f}")
         connection.commit()
         return True, "Fine marked as paid."
     finally:

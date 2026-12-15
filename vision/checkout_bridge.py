@@ -123,26 +123,24 @@ def rank_catalogue(ocr_text, catalogue):
 
 
 class OcrMatcher:
-    """Reads text from a crop with EasyOCR across all 4 orientations (0/90/180/270) and ranks the catalogue."""
+    """Reads text from a crop with EasyOCR and ranks the catalogue. Uses fast_ocr: the most likely
+    direction first (sideways for spines, upright for covers), stopping once a reading is clear."""
 
-    def __init__(self, catalogue, gpu=False):
-        import easyocr  # imported here so --matches mode works without EasyOCR installed
-        self.reader = easyocr.Reader(["en"], gpu=gpu)
+    def __init__(self, catalogue, gpu=False, reader=None):
+        if reader is None:
+            import easyocr  # imported here so --matches mode works without EasyOCR installed
+            reader = easyocr.Reader(["en"], gpu=gpu)
+        self.reader = reader            # one reader for every book: loading it is the slow part
         self.catalogue = catalogue
 
     def read_texts(self, image_path):
-        import cv2
-        image = cv2.imread(str(image_path))
-        if image is None:
+        import fast_ocr
+        from PIL import Image, UnidentifiedImageError
+        try:
+            image = Image.open(image_path)
+        except (OSError, UnidentifiedImageError):
             return []
-        rotations = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
-        texts = []
-        for rotation in rotations:
-            view = image if rotation is None else cv2.rotate(image, rotation)
-            text = " ".join(self.reader.readtext(view, detail=0)).strip()
-            if text:
-                texts.append(text)
-        return texts
+        return fast_ocr.read_book(self.reader, image)
 
     def read_text(self, image_path):
         texts = self.read_texts(image_path)

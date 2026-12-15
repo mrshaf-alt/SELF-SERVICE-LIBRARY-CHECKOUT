@@ -34,6 +34,8 @@ from PIL import Image, ImageOps
 
 VISION_DIR = Path(__file__).resolve().parent
 REPO_ROOT = VISION_DIR.parent
+if str(VISION_DIR) not in sys.path:
+    sys.path.insert(0, str(VISION_DIR))       # so fast_ocr is found however this file is imported
 DEFAULT_INDEX = VISION_DIR / "matcher_index.npz"
 CATALOGUE_CSV = REPO_ROOT / "data" / "catalogue.csv"
 
@@ -382,22 +384,21 @@ def extract_isbns(text: str) -> list[str]:
 
 
 class EasyOcrReader:
-    """4-orientation EasyOCR reader returning one text string per rotation (0, 90, 180, 270)."""
+    """EasyOCR reader returning the texts found in a crop, best reading first. Uses fast_ocr: the most
+    likely direction first (sideways for spines, upright for covers), stopping once a reading is clear,
+    instead of four full passes per book."""
 
-    def __init__(self, gpu: bool = False):
-        import easyocr
+    def __init__(self, gpu: bool = False, reader: Any = None):
+        if reader is None:
+            import easyocr
 
-        self.reader = easyocr.Reader(["en"], gpu=gpu)
+            reader = easyocr.Reader(["en"], gpu=gpu)
+        self.reader = reader
 
     def __call__(self, image: Image.Image) -> list[str]:
-        texts: list[str] = []
-        for angle in (0, 90, 180, 270):
-            view = image if angle == 0 else image.rotate(angle, expand=True)
-            arr = np.asarray(view.convert("RGB"))
-            text = " ".join(self.reader.readtext(arr, detail=0)).strip()
-            if text:
-                texts.append(text)
-        return texts
+        import fast_ocr
+
+        return fast_ocr.read_book(self.reader, image)
 
 
 # ---------- Unified Fusion Matcher ----------

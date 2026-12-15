@@ -325,6 +325,50 @@ def get_user_by_qr(qr_token, db_path=None):
     return row
 
 
+def register_student(staff_id, full_name, email, phone, address, photo_bytes, db_path=None):
+    """Library staff register a student at the desk. The account is approved straight away and gets a
+    library card code (QR token). Students do not sign in with a password: they use the card at the
+    kiosk, so a random password is stored only to satisfy the table. Returns (success, message, info)."""
+    email = (email or "").strip().lower()
+    ok, message, info = register_user(email, secrets.token_urlsafe(16), full_name, email, phone, address,
+                                      photo_bytes, db_path)
+    if not ok:
+        if "username" in message.lower():                 # the email is the username
+            message = "That email is already registered."
+        return False, message, None
+    connection = get_connection(db_path)
+    connection.execute("UPDATE users SET status = 'approved' WHERE id = ?", (info["user_id"],))
+    write_audit(connection, staff_id, "register_student", f"user:{info['user_id']}",
+                f"{full_name.strip()} ({info['user_code']}) registered and approved")
+    connection.commit()
+    connection.close()
+    return True, f"Registered {full_name.strip()}. Library ID {info['user_code']}.", info
+
+
+def search_students(query="", db_path=None):
+    """Students whose name, Library ID, email or phone contains the query (all students if blank)."""
+    like = f"%{(query or '').strip()}%"
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT * FROM users WHERE full_name LIKE ? OR user_code LIKE ? OR email LIKE ? OR phone LIKE ? "
+        "ORDER BY full_name COLLATE NOCASE", (like, like, like, like)).fetchall()
+    connection.close()
+    return rows
+
+
+def get_user_history(user_id, db_path=None):
+    """Everything recorded about one student, newest first: registration, approvals, cards, borrows,
+    returns, renewals and fines, with the staff member or 'Kiosk' who did it."""
+    connection = get_connection(db_path)
+    rows = connection.execute(
+        "SELECT audit_log.timestamp, audit_log.action, audit_log.details, "
+        "COALESCE(staff.username, 'Kiosk / self-service') AS by_whom FROM audit_log "
+        "LEFT JOIN staff ON staff.id = audit_log.staff_id WHERE audit_log.target = ? "
+        "ORDER BY audit_log.id DESC", (f"user:{user_id}",)).fetchall()
+    connection.close()
+    return rows
+
+
 def reissue_qr_token(staff_id, user_id, db_path=None):
     """Give a user a new card code, e.g. when a card is lost. The old card stops working at once.
     Returns (success, message, new_token)."""
