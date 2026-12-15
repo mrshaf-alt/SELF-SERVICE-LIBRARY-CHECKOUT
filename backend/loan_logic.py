@@ -194,10 +194,28 @@ def record_fine_payment(fine_id, staff_id=None, db_path=None):
 def checkout_from_match(user_id, match, image_path=None, today=None, db_path=None):
     """Entry point for the vision system. match = {"copy_code", "confidence", "top3": [[code, conf], ...]}.
     At or above the match_threshold setting the loan is logged; below it the match is flagged for staff.
+    If the matched copy is already on loan and the match is credible, refuse immediately rather than flagging.
     Returns (success, message, status) where status is 'borrowed', 'flagged' or 'refused'."""
-    if match["confidence"] >= get_setting("match_threshold", db_path):
+    threshold = get_setting("match_threshold", db_path)
+    conf = float(match.get("confidence") or 0.0)
+    sim = float(match.get("similarity") or 0.0)
+    if conf >= threshold:
         ok, message, _ = borrow_book(user_id, match["copy_code"], today=today, db_path=db_path)
         return ok, message, "borrowed" if ok else "refused"
+
+    # Refuse already-borrowed books directly instead of queueing them for staff review
+    copy_code = match.get("copy_code")
+    if copy_code and (conf >= 0.60 or sim >= 0.65):
+        connection = get_connection(db_path)
+        try:
+            copy = connection.execute(
+                "SELECT status FROM copies WHERE copy_code = ?", (copy_code,)
+            ).fetchone()
+        finally:
+            connection.close()
+        if copy is not None and copy["status"] != "available":
+            return False, "This book is already borrowed.", "refused"
+
     ok, message = flag_checkout(user_id, match["top3"], image_path, db_path=db_path)
     return ok, message, "flagged" if ok else "refused"
 
