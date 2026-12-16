@@ -2,8 +2,8 @@
 
 Verifies:
 1. FusionMatcher wired into checkout_photo() resolves look-alike twins via OCR tie-breaker -> loan logged.
-2. Live availability refresh: borrowing BK027-A immediately excludes it on the next checkout_photo()
-   call using the SAME cached matcher instance (proving the stale @st.cache_resource bug is fixed).
+2. Duplicate-borrow guard: re-scanning a book the student already has on loan is recognised and
+   refused with a clear message (the whole catalogue is matched, including on-loan copies).
 3. Unrecognised books are flagged for staff with their crop saved to backend/crops.
 """
 import io
@@ -86,12 +86,12 @@ try:
     assert res1[0]["status"] == "borrowed", res1
     assert res1[0]["match"]["copy_code"] == "BK027-A", res1
 
-    # 2. Second checkout with the SAME cached matcher (no OCR needed now because BK027-A is on loan!):
-    # Live availability refresh automatically excludes BK027-A -> BK028-A is cleanly borrowed!
-    cached_matcher.ocr_fn = None
+    # 2. Duplicate-borrow guard: the same cached matcher searches the whole catalogue, so re-scanning
+    # BK027-A (now on loan to this student) is recognised and refused clearly, not mis-matched to its twin.
     res2 = kp.checkout_photo(user["user_id"], twin_cover, detector=None, matcher=cached_matcher)
-    assert res2[0]["status"] == "borrowed", res2
-    assert res2[0]["match"]["copy_code"] == "BK028-A", res2
+    assert res2[0]["status"] == "refused", res2
+    assert res2[0]["match"]["copy_code"] == "BK027-A" and "already borrowed" in res2[0]["message"], res2
+    cached_matcher.ocr_fn = None
 
     # 3. Stranger book -> flagged for staff with crop stored in backend/crops
     stranger = Image.new("RGB", (260, 380), (128, 0, 128))
