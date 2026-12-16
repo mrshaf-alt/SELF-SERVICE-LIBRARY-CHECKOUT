@@ -7,7 +7,7 @@ Library staff register each student (with a passport photo) and issue a QR libra
 
 | Folder | Contents |
 |---|---|
-| `app/` | Streamlit app for students and staff (`main_app.py`), the checkout kiosk (`kiosk.py`), library cards, email reminders |
+| `app/` | Streamlit app for students and staff (`main_app.py`, which also shows the kiosk as its second page), the checkout kiosk (`kiosk.py`), library cards, email reminders |
 | `backend/` | Database, loan and fine rules, catalogue loader, tests |
 | `vision/` | Book detection (YOLO), OCR and image matching, the checkout bridge, Colab training notebook |
 | `data/` | `catalogue.csv` (the library's books) and links to the team's Drive folders |
@@ -30,8 +30,7 @@ pip install -r vision/requirements-vision.txt
 ## Run
 
 ```powershell
-streamlit run app/main_app.py     # library staff: register students, cards, records, loans, fines
-streamlit run app/kiosk.py        # the self-service checkout kiosk (library ID card required)
+python -m streamlit run app/main_app.py   # one app, two pages in the top menu: Staff Dashboard and Self-Service Kiosk
 ```
 
 The first run creates `backend/library.db`, loads the catalogue and adds a demo staff account, `STAFF01` / `staff123`, and two demo students (print their cards from the **Students** tab to try the kiosk). These are demo data only: change the staff password and remove the demo students before real use.
@@ -40,7 +39,8 @@ The first run creates `backend/library.db`, loads the catalogue and adds a demo 
 
 1. **Register:** a student comes to the desk. Staff open **Register Student**, enter the details and passport photo, and print the library ID card.
 2. **Borrow:** at the kiosk the student shows the card's QR code, then photographs the books. Each book is read and matched with the catalogue; confident matches are lent at once, uncertain ones go to staff.
-3. **Records:** in the **Students** tab staff search for a student and open their record: books on loan, returns, fines, and an activity history showing every borrow, return, renewal and fine, and who did it (the kiosk or a named staff member). Staff can also return, renew, lend, take payment or waive a fine from the record.
+3. **Return:** on the kiosk's **Return books** tab the student photographs the books they are bringing back. Each one on loan to them is returned (with any late fine); if the camera is unsure, the student confirms which of their books it is. A book that belongs to someone else is refused and handed to staff.
+4. **Records:** in the **Students** tab staff search for a student and open their record: books on loan, returns, fines, and an activity history showing every borrow, return, renewal and fine, and who did it (the kiosk or a named staff member). Staff can also return, renew, lend, take payment or waive a fine from the record.
 
 ## Email reminders
 
@@ -83,6 +83,7 @@ python app/test_cards.py
 python app/test_reminders.py
 python vision/test_bridge.py
 python vision/test_matcher.py
+python vision/test_return_photo.py
 ```
 
 Each prints a line ending in "passed".
