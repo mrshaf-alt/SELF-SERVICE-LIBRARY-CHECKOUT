@@ -362,20 +362,3 @@ def desk_renew(staff_id, loan_id):
 def desk_fine_paid(staff_id, fine_id):
     return loans.record_fine_payment(fine_id, staff_id=staff_id)
 
-
-
-def verify_card(image_bytes):
-    """Staff scan a library card at the desk. Returns (result, user_row):
-    'no_card' (no QR code in the photo), 'not_registered' (no student has this card, or it was replaced),
-    'inactive' (the student is deactivated) or 'ok'."""
-    token = library_card.read_card(image_bytes)
-    if token is None:
-        return "no_card", None
-    connection = db.get_connection()
-    try:
-        row = connection.execute("SELECT * FROM users WHERE qr_token = ?", (token,)).fetchone()
-    finally:
-        connection.close()
-    if row is None:
-        return "not_registered", None
-    return ("ok" if row["status"] == "approved" else "inactive"), row

@@ -27,8 +27,6 @@ def staff_page():
     if st.session_state.user is None:
         hero_header("📚 Self-Service Library — Staff Sign-in",
                     "Register students, issue library ID cards, and manage loans, returns and fines")
-        st.info("Demo login — Staff: `STAFF01` / `staff123`. Students do not sign in here: they use their "
-                "library ID card at the checkout kiosk.")
         with st.form("login_form"):
             login = st.text_input("Staff username")
             password = st.text_input("Password", type="password")
