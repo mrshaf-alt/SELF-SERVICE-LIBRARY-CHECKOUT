@@ -191,14 +191,12 @@ def record_fine_payment(fine_id, staff_id=None, db_path=None):
 
 
 # ---------- vision matches ----------
-def checkout_from_match(user_id, match, image_path=None, today=None, db_path=None, staff_id=None):
+def checkout_from_match(user_id, match, image_path=None, today=None, db_path=None):
     """Entry point for the vision system. match = {"copy_code", "confidence", "top3": [[code, conf], ...]}.
     At or above the match_threshold setting the loan is logged; below it the match is flagged for staff.
-    Returns (success, message, status) where status is 'borrowed', 'flagged' or 'refused'.
-    staff_id is the member of staff running a camera checkout at the desk (None at the kiosk)."""
+    Returns (success, message, status) where status is 'borrowed', 'flagged' or 'refused'."""
     if match["confidence"] >= get_setting("match_threshold", db_path):
-        ok, message, _ = borrow_book(user_id, match["copy_code"], confirmed_by=staff_id, today=today,
-                                     db_path=db_path)
+        ok, message, _ = borrow_book(user_id, match["copy_code"], today=today, db_path=db_path)
         return ok, message, "borrowed" if ok else "refused"
     ok, message = flag_checkout(user_id, match["top3"], image_path, db_path=db_path)
     return ok, message, "flagged" if ok else "refused"
