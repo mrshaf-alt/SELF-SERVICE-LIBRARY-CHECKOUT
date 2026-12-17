@@ -1,0 +1,38 @@
+[
+  {
+    "Model": "COCO YOLO11n (pretrained)",
+    "Test Images": 6,
+    "GT Books": 15,
+    "TP": 5,
+    "FP": 0,
+    "FN": 10,
+    "Precision": 1.0,
+    "Recall": 0.3333,
+    "F1 @ IoU 0.50": 0.5,
+    "Avg Latency (ms)": 484.8
+  },
+  {
+    "Model": "Roboflow Pretrained (book-detection-e1luo/1)",
+    "Test Images": 6,
+    "GT Books": 15,
+    "TP": 7,
+    "FP": 6,
+    "FN": 8,
+    "Precision": 0.5385,
+    "Recall": 0.4667,
+    "F1 @ IoU 0.50": 0.5,
+    "Avg Latency (ms)": 1223.2
+  },
+  {
+    "Model": "Custom book_detector_v6 (ours)",
+    "Test Images": 6,
+    "GT Books": 15,
+    "TP": 13,
+    "FP": 2,
+    "FN": 2,
+    "Precision": 0.8667,
+    "Recall": 0.8667,
+    "F1 @ IoU 0.50": 0.8667,
+    "Avg Latency (ms)": 101.2
+  }
+]
