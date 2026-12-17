@@ -1,0 +1,22 @@
+# Self-Service Library Checkout — Full Requirements
+# Install once from the repository root:
+#   pip install -r requirements.txt
+
+# Web app, UI, and QR/ID card generation
+streamlit>=1.50
+pandas
+Pillow
+qrcode[pil]
+zxing-cpp
+
+# Computer vision, OCR, and book matching
+ultralytics
+open-clip-torch
+torch
+torchvision
+pillow-heif
+pyzbar
+rapidfuzz
+numpy
+easyocr
+opencv-python
