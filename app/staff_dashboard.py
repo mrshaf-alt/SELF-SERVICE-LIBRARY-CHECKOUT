@@ -1122,7 +1122,7 @@ def _render_catalogue_manager(staff_id: int, all_books: list):
             btn_label = "Return Loan & Remove Copy" if is_on_loan else "Remove Copy"
             if st.button(btn_label, type="secondary", disabled=not confirm, key="remove_copy_btn"):
                 if is_on_loan:
-                    ret_ok, ret_msg, _ = loans.return_book(pick)
+                    ret_ok, ret_msg = return_copy(pick)
                     if not ret_ok:
                         st.error(f"Could not return active loan for {pick}: {ret_msg}")
                         st.stop()
