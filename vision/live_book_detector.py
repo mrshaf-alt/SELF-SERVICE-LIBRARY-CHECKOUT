@@ -6,6 +6,7 @@ Made for ordinary laptops (no graphics card):
 The newest detector in weights/ is used unless --weights is given.
 
     python vision/live_book_detector.py --camera 1
+    python vision/live_book_detector.py --camera 1 --backend msmf
     python vision/live_book_detector.py --camera 1 --every 4 --imgsz 416     # slower laptops
 """
 import argparse
@@ -29,10 +30,38 @@ def newest_weights(repo_root):
     return None
 
 
+def open_camera(source, backend="auto"):
+    """Open a camera index or stream URL, falling back across Windows backends (DSHOW -> MSMF -> default)."""
+    if isinstance(source, str) and not source.isdigit():
+        cap = cv2.VideoCapture(source)
+        if cap.isOpened():
+            return cap, "stream"
+        cap.release()
+        return None, None
+
+    index = int(source)
+    backend_map = {
+        "dshow": [("DSHOW", cv2.CAP_DSHOW)],
+        "msmf": [("MSMF", cv2.CAP_MSMF)],
+        "default": [("DEFAULT", cv2.CAP_ANY)],
+        "auto": [("DSHOW", cv2.CAP_DSHOW), ("MSMF", cv2.CAP_MSMF), ("DEFAULT", cv2.CAP_ANY)],
+    }
+    for name, api in backend_map[backend]:
+        cap = cv2.VideoCapture(index, api)
+        if cap.isOpened():
+            ok, _ = cap.read()
+            if ok:
+                return cap, name
+        cap.release()
+    return None, None
+
+
 def main():
     repo_root = VISION_DIR.parent
     parser = argparse.ArgumentParser(description="Run book detection on a live camera.")
-    parser.add_argument("--camera", type=int, default=1)
+    parser.add_argument("--camera", default="1", help="Camera index (e.g. 0, 1, 2) or stream URL (default 1)")
+    parser.add_argument("--backend", choices=("auto", "dshow", "msmf", "default"), default="auto",
+                        help="Video capture backend (default auto: tries DSHOW then MSMF)")
     parser.add_argument("--preview", action="store_true", help="Show the camera feed only.")
     parser.add_argument("--weights", type=Path, default=None, help="Default: newest detector in weights/")
     parser.add_argument("--every", type=int, default=3, help="Detect on every Nth frame (default 3)")
@@ -50,12 +79,16 @@ def main():
         model = YOLO(str(weights))
         print(f"Using {Path(weights).name}, detecting every {args.every} frame(s) at {args.imgsz} px")
 
-    camera = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+    camera, used_backend = open_camera(args.camera, args.backend)
+    if camera is None:
+        raise SystemExit(
+            f"Could not open camera {args.camera} (backend={args.backend}). "
+            "Check DroidCam or OBS Virtual Camera."
+        )
+    print(f"Opened camera {args.camera} via {used_backend}")
+
     result, frame_number, shown, started = None, 0, 0, time.monotonic()
     try:
-        if not camera.isOpened():
-            raise SystemExit(f"Could not open camera {args.camera}. Check OBS Virtual Camera.")
-
         while True:
             ok, frame = camera.read()
             if not ok:
@@ -96,7 +129,10 @@ def main():
                 print(f"Crops folder: {crop_dir}")
     finally:
         camera.release()
-        cv2.destroyAllWindows()
+        try:
+            cv2.destroyAllWindows()
+        except cv2.error:
+            pass
 
 
 if __name__ == "__main__":

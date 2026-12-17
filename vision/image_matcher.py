@@ -42,7 +42,7 @@ COPY_CODE = re.compile(r"^(BK\d+-[A-Z]+)(?:[_\s-].*)?$", re.IGNORECASE)
 TEMPERATURE = 100.0
 # Best cosine similarity below this means "probably not a catalogue book": never confident.
 # A starting value for CLIP ViT-B-32; tune it with the evaluation results.
-MIN_SIMILARITY = 0.75
+MIN_SIMILARITY = 0.65
 
 
 # ---------- embedders ----------

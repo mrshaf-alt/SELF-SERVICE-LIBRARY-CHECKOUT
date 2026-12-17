@@ -946,8 +946,8 @@ def _remove_catalogue_copy(staff_id: int, copy_code: str) -> tuple[bool, str]:
             conn.execute(f"DELETE FROM fines WHERE loan_id IN ({placeholders})", loan_ids)
             conn.execute("DELETE FROM loans WHERE copy_id = ?", (row["copy_pk"],))
         conn.execute(
-            "DELETE FROM flagged_checkouts WHERE resolved_copy_id = ? OR candidate_copy_id = ?",
-            (row["copy_pk"], row["copy_pk"]),
+            "DELETE FROM flagged_checkouts WHERE confirmed_copy_code = ? OR guess_1 = ?",
+            (copy_code, copy_code),
         )
         conn.execute("DELETE FROM copies WHERE id = ?", (row["copy_pk"],))
 
@@ -1089,25 +1089,43 @@ def _render_catalogue_manager(staff_id: int, all_books: list):
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     st.divider()
-    with st.expander("🗑️ Remove an available book copy (e.g. after rehearsal)", expanded=False):
-        removable = [r for r in all_books if str(r["copy_status"] or "").lower() == "available"]
-        if not removable:
-            st.info("No available copies can be removed right now (return active loans first).")
+    with st.expander("🗑️ Remove a book copy", expanded=False):
+        if not all_books:
+            st.info("No copies in the catalogue.")
         else:
-            # Show newest copies first so newly added rehearsal books (e.g. BK031-A) are right at the top
-            removable_sorted = list(reversed(removable))
-            options = {r["copy_code"]: f"{r['copy_code']} — {r['title']}" for r in removable_sorted}
+            # Show newest copies first so newly added books (e.g. BK031-A) are right at the top
+            copies_sorted = list(reversed(all_books))
+            status_by_code = {r["copy_code"]: str(r["copy_status"] or "").lower() for r in copies_sorted}
+            options = {
+                r["copy_code"]: (
+                    f"{r['copy_code']} — {r['title']}"
+                    + (" [on loan]" if str(r["copy_status"] or "").lower() != "available" else "")
+                )
+                for r in copies_sorted
+            }
             pick = st.selectbox(
-                "Select available copy to remove",
+                "Select copy to remove",
                 list(options),
                 format_func=lambda c: options[c],
                 key="remove_copy_select",
             )
+            is_on_loan = status_by_code.get(pick) != "available"
+            if is_on_loan:
+                st.warning(
+                    f"`{pick}` is currently **on loan**. Confirm below to return its active loan and remove the copy in one step."
+                )
             confirm = st.checkbox(
-                f"Yes, permanently remove {pick} from the database, catalogue.csv, and CLIP index",
+                f"Yes, permanently remove {pick} from the database, catalogue.csv, and CLIP index"
+                + (" (and close its active loan)" if is_on_loan else ""),
                 key="remove_copy_confirm",
             )
-            if st.button("Remove Copy", type="secondary", disabled=not confirm, key="remove_copy_btn"):
+            btn_label = "Return Loan & Remove Copy" if is_on_loan else "Remove Copy"
+            if st.button(btn_label, type="secondary", disabled=not confirm, key="remove_copy_btn"):
+                if is_on_loan:
+                    ret_ok, ret_msg = return_copy(pick)
+                    if not ret_ok:
+                        st.error(f"Could not return active loan for {pick}: {ret_msg}")
+                        st.stop()
                 ok, msg = _remove_catalogue_copy(staff_id, pick)
                 if ok:
                     st.cache_resource.clear()

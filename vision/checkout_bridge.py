@@ -216,13 +216,13 @@ def process(user_id, items, dry_run=False, db_path=None):
             if copy_row is not None and copy_row["status"] != "available":
                 if copy_row["borrower_id"] == user_id:
                     due = copy_row["due_date"] or "soon"
-                    msg = f"You have already borrowed this book (due {due}). Switch to Return books if you want to return it."
+                    msg = f"You have already borrowed this book (due {due}). Please bring it to library staff to return it."
                 else:
                     msg = "This book has already been borrowed by another student. Please see library staff."
                 results.append({"item": label, "status": "refused", "match": match, "message": msg})
                 continue
         ok, message, status = loans.checkout_from_match(user_id, match, image_path=stored, db_path=db_path)
-        results.append({"item": label, "status": status, "match": match, "message": message})
+        results.append({"item": label, "status": status, "match": match, "message": message, "crop_image": stored})
     return results
 
 

@@ -237,7 +237,6 @@ app/uploads/
 backend/photos/
 # camera crops of uncertain matches (kept for staff review)
 backend/crops/
-# image matcher index: rebuild it from the reference photos with image_matcher.py build
-vision/matcher_index.npz
+# image matcher index (vision/matcher_index.npz) is committed so fresh clones have CLIP cover matching out of the box
 # evaluation crops (summary.md and the CSV files can be committed for the report)
 vision/evaluation/*/crops/

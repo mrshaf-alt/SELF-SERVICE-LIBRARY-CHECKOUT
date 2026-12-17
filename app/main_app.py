@@ -1,32 +1,36 @@
-"""Library staff application. Staff sign in here to register students, issue library ID cards,
-manage loans, returns and fines, review uncertain camera matches and change the library's rules.
+"""Unified Self-Service Library application (Kiosk + Staff Dashboard in one tab).
 
-Students do not sign in or register here: staff register them, and they borrow and return at the
-self-service kiosk with their library ID card. The kiosk is the second page of this app (top menu), so
-one command starts both:
-
+Run from the repo root:
     streamlit run app/main_app.py
 
-The kiosk can still be run on its own on a separate kiosk computer: streamlit run app/kiosk.py
+Top navigation lets you switch cleanly between:
+- Self-Service Kiosk (default): students scan their QR card and borrow books.
+- Staff Dashboard: staff sign in to verify returns, manage loans/fines, review flagged
+  checkouts, register students, and add/remove catalogue books.
 """
-from pathlib import Path
-
 import streamlit as st
 from db_helper import authenticate, init_db, refresh_session
+from kiosk import render_kiosk
 from staff_dashboard import render_staff_dashboard
 from ui_theme import apply_student_theme, hero_header
 
 st.set_page_config(page_title="Self-Service Library", page_icon="📚", layout="wide")
-apply_student_theme()
 init_db()
 
 
-def staff_page():
+def _kiosk_page():
+    render_kiosk()
+
+
+def _staff_page():
+    apply_student_theme()
     st.session_state.setdefault("user", None)
 
     if st.session_state.user is None:
-        hero_header("📚 Self-Service Library — Staff Sign-in",
-                    "Register students, issue library ID cards, and manage loans, returns and fines")
+        hero_header(
+            "📚 Self-Service Library — Staff Sign-in",
+            "Register students, issue library ID cards, verify returns, and manage loans and catalogue",
+        )
         with st.form("login_form"):
             login = st.text_input("Staff username")
             password = st.text_input("Password", type="password")
@@ -37,11 +41,13 @@ def staff_page():
                 st.session_state.user = person
                 st.rerun()
             elif person:
-                st.error("This page is for library staff. Students borrow and return books at the kiosk with "
-                         "their library ID card.")
+                st.error(
+                    "This page is for library staff. Students borrow books on the Self-Service Kiosk tab "
+                    "with their library ID card."
+                )
             else:
                 st.error("Invalid staff username or password.")
-        st.stop()
+        return
 
     current_user = refresh_session(st.session_state.user)
     if current_user is None or current_user["role"] != "staff":
@@ -64,7 +70,8 @@ def staff_page():
     render_staff_dashboard(current_user)
 
 
-APP_DIR = Path(__file__).resolve().parent
-pages = [st.Page(staff_page, title="Staff Dashboard", icon="🧑‍💼", url_path="staff", default=True),
-         st.Page(str(APP_DIR / "kiosk.py"), title="Self-Service Kiosk", icon="📚", url_path="kiosk")]
+pages = [
+    st.Page(_kiosk_page, title="Self-Service Kiosk", icon="📚", url_path="kiosk", default=True),
+    st.Page(_staff_page, title="Staff Dashboard", icon="🧑‍💼", url_path="staff"),
+]
 st.navigation(pages, position="top").run()

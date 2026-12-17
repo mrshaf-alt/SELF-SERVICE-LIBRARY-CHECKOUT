@@ -56,9 +56,9 @@ except ImportError:
 @dataclass
 class FusionConfig:
     temperature: float = 100.0
-    min_similarity: float = 0.75
-    min_margin: float = 0.04
-    auto_accept_threshold: float = 0.80
+    min_similarity: float = 0.65
+    min_margin: float = 0.03
+    auto_accept_threshold: float = 0.70
     ocr_tiebreak_min: float = 0.55
     ocr_tiebreak_gap: float = 0.15
     ocr_conflict_min: float = 0.65

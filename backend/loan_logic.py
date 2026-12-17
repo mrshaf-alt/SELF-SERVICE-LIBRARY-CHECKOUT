@@ -191,13 +191,66 @@ def record_fine_payment(fine_id, staff_id=None, db_path=None):
 
 
 # ---------- vision matches ----------
+def _pick_available_copy(copy_code, allow_sibling=True, db_path=None):
+    """Return an available copy_code for this title (the matched copy if available, else an available sibling copy).
+    Returns (resolved_code_or_None, total_copies)."""
+    connection = get_connection(db_path)
+    try:
+        copy = connection.execute(
+            "SELECT id, book_id, copy_code, status FROM copies WHERE copy_code = ?",
+            (copy_code,),
+        ).fetchone()
+        if copy is None:
+            return None, 0
+        total = connection.execute(
+            "SELECT COUNT(*) FROM copies WHERE book_id = ?", (copy["book_id"],)
+        ).fetchone()[0]
+        if copy["status"] == "available":
+            return copy["copy_code"], total
+        if allow_sibling:
+            sibling = connection.execute(
+                "SELECT copy_code FROM copies WHERE book_id = ? AND status = 'available' "
+                "ORDER BY copy_code ASC LIMIT 1",
+                (copy["book_id"],),
+            ).fetchone()
+            if sibling is not None:
+                return sibling["copy_code"], total
+        return None, total
+    finally:
+        connection.close()
+
+
 def checkout_from_match(user_id, match, image_path=None, today=None, db_path=None):
     """Entry point for the vision system. match = {"copy_code", "confidence", "top3": [[code, conf], ...]}.
     At or above the match_threshold setting the loan is logged; below it the match is flagged for staff.
+    For cover matches on multi-copy titles, automatically selects an available sibling copy (e.g. BK001-B)
+    when the matched copy is already out; refuses immediately if all copies are already borrowed.
     Returns (success, message, status) where status is 'borrowed', 'flagged' or 'refused'."""
-    if match["confidence"] >= get_setting("match_threshold", db_path):
-        ok, message, _ = borrow_book(user_id, match["copy_code"], today=today, db_path=db_path)
+    threshold = get_setting("match_threshold", db_path)
+    conf = float(match.get("confidence") or 0.0)
+    sim = float(match.get("similarity") or 0.0)
+    copy_code = match.get("copy_code")
+    allow_sibling = match.get("method") != "barcode"
+
+    if conf >= threshold:
+        resolved, total = _pick_available_copy(copy_code, allow_sibling=allow_sibling, db_path=db_path)
+        if resolved is None and total > 0:
+            msg = "All copies of this book are currently borrowed." if total > 1 else "This book is already borrowed."
+            return False, msg, "refused"
+        target_code = resolved or copy_code
+        match["copy_code"] = target_code
+        ok, message, _ = borrow_book(user_id, target_code, today=today, db_path=db_path)
         return ok, message, "borrowed" if ok else "refused"
+
+    # Refuse already-borrowed books directly instead of queueing them for staff review,
+    # unless the matcher itself flagged an ambiguous top-2 tie or OCR conflict.
+    ambiguous = match.get("flag_reason") in ("close_top2_margin", "ocr_conflict")
+    if copy_code and not ambiguous and (conf >= 0.60 or sim >= 0.65):
+        resolved, total = _pick_available_copy(copy_code, allow_sibling=allow_sibling, db_path=db_path)
+        if resolved is None and total > 0:
+            msg = "All copies of this book are currently borrowed." if total > 1 else "This book is already borrowed."
+            return False, msg, "refused"
+
     ok, message = flag_checkout(user_id, match["top3"], image_path, db_path=db_path)
     return ok, message, "flagged" if ok else "refused"
 
