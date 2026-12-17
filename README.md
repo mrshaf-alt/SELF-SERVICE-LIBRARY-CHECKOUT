@@ -11,30 +11,25 @@ Library staff register each student (with a passport photo) and issue a QR libra
 | `backend/` | Database, loan and fine rules, catalogue loader, tests |
 | `vision/` | Book detection (YOLO), OCR and image matching, the checkout bridge, Colab training notebook |
 | `data/` | `catalogue.csv` (the library's books) and links to the team's Drive folders |
-| `weights/` | Trained book detector (`book_detector_v2_best.pt`) |
+| `weights/` | Trained book detector (`book_detector_v6_best.pt`) |
 
-## Set up (Windows, once)
+## Set up (once)
 
 Install Python 3.11 or newer, then in a terminal opened in the repo folder:
 
 ```powershell
-pip install -r app/requirements.txt
-```
-
-For the camera and book recognition as well:
-
-```powershell
-pip install -r vision/requirements-vision.txt
+pip install -r requirements.txt
 ```
 
 ## Run
 
 ```powershell
-streamlit run app/main_app.py     # library staff: register students, cards, records, loans, fines
-streamlit run app/kiosk.py        # the self-service checkout kiosk (library ID card required)
+streamlit run app/main_app.py
 ```
 
-The first run creates `backend/library.db`, loads the catalogue and adds a demo staff account, `STAFF01` / `staff123`, and two demo students (print their cards from the **Students** tab to try the kiosk). These are demo data only: change the staff password and remove the demo students before real use.
+This launches both the **Self-Service Kiosk** and the **Staff Portal** in one window. (You can also run the kiosk standalone with `streamlit run app/kiosk.py`.)
+
+The first run creates `backend/library.db`, loads `data/catalogue.csv`, and adds a demo staff account (`STAFF01` / `staff123`) and two demo students (print their cards from the **Students** tab to try the kiosk). The first time book recognition runs on a new machine, CLIP and EasyOCR download their pretrained weights once and cache them locally. These demo accounts are for testing only: change the staff password and remove the demo students before real use.
 
 ### How it works day to day
 
